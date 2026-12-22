@@ -43,7 +43,7 @@ AppDock 官方插件目录与自营多插件仓库。
   "description": "...",
   "author": "AppDock",
   "repo": "EasyGame-Vac/appdock-plugins",
-  "ref": "v1.0.0",
+  "ref": "main",
   "subdir": "plugins/demo",
   "icon": "sparkle",
   "apiVersion": 1,
@@ -53,7 +53,7 @@ AppDock 官方插件目录与自营多插件仓库。
 ```
 
 - 同一个 `repo` 可以出现多个条目，通过 `subdir` 区分要安装的子插件。
-- 官方条目建议固定 `ref` 为 tag / commit，避免安装内容漂移。
+- 官方条目建议固定 `ref` 为 tag / commit，避免安装内容漂移；如果希望 AppDock 设置页的「检查更新」直接读取默认分支最新清单，则使用分支名（如 `main`）。更新仍需预览确认，不会静默安装。
 - 图标使用 AppDock 内置图标白名单。
 - 修改 `index.json` 或插件清单后运行：
 
