@@ -3,6 +3,8 @@
 // 协议：每次 render / action 由宿主启动一次短进程，stdin 传入 JSON，stdout 输出一份 JSON。
 // 输入框内容通过 request.state 传入，action 可用响应的 state 字段清空/更新宿主输入框。
 // 插件自身配置保存在 APPDOCK_PLUGIN_DATA_DIR（宿主提供）或 %APPDATA%\AppDock\plugin-data\git.projects。
+// 文件勾选采用 GitHub Desktop 模型：仅把「是否包含在本次提交」记录在插件配置里，不改 Git index；
+// 提交时由宿主清空 index、按勾选文件重建 index 再 commit（冲突文件仍通过「标记已解决」写入 index）。
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,8 +12,8 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 
 const PLUGIN_ID = 'git.projects';
-const MAX_REPOS_SHOWN = 12;
 const MAX_FILES_PER_SECTION = 12;
+const MAX_FILES_SHOWN = 40;
 const MAX_BRANCHES_SHOWN = 8;
 const MAX_HISTORY_SHOWN = 6;
 const DIFF_MAX_LINES = 80;
@@ -41,6 +43,7 @@ function loadCache() {
         repos: parsed.repos && typeof parsed.repos === 'object' ? parsed.repos : {},
         branches: parsed.branches && typeof parsed.branches === 'object' ? parsed.branches : {},
         history: parsed.history && typeof parsed.history === 'object' ? parsed.history : {},
+        remotes: parsed.remotes && typeof parsed.remotes === 'object' ? parsed.remotes : {},
         diffs: parsed.diffs && typeof parsed.diffs === 'object' ? parsed.diffs : {},
         commitDiffs: parsed.commitDiffs && typeof parsed.commitDiffs === 'object' ? parsed.commitDiffs : {},
       };
@@ -48,7 +51,7 @@ function loadCache() {
   } catch {
     // 缓存只用于加速界面切换，缺失或损坏时回退到实时读取 git。
   }
-  return { repos: {}, branches: {}, history: {}, diffs: {}, commitDiffs: {} };
+  return { repos: {}, branches: {}, history: {}, remotes: {}, diffs: {}, commitDiffs: {} };
 }
 
 function saveCache(cache) {
@@ -65,15 +68,20 @@ function defaultConfig() {
     repos: [],
     active: null,
     selectedFile: null,
-    selectedStaged: false,
     selectedCommit: null,
-    showClone: false,
+    excluded: {},
     showAdd: false,
+    addMode: 'existing',
+    confirmRemove: null,
     tab: 'changes',
+    filePage: 0,
+    branchPage: 0,
+    historyPage: 0,
   };
 }
 
-const PAGES = ['changes', 'history'];
+const PAGES = ['changes', 'history', 'branches'];
+const ADD_MODES = ['existing', 'init', 'clone'];
 
 function loadConfig() {
   const file = configPath();
@@ -102,11 +110,26 @@ function loadConfig() {
   }
   cfg.active = typeof parsed.active === 'string' && parsed.active.trim() ? normalizePath(parsed.active) : null;
   cfg.selectedFile = typeof parsed.selectedFile === 'string' && parsed.selectedFile ? parsed.selectedFile : null;
-  cfg.selectedStaged = parsed.selectedStaged === true;
   cfg.selectedCommit = typeof parsed.selectedCommit === 'string' && parsed.selectedCommit ? parsed.selectedCommit : null;
-  cfg.showClone = parsed.showClone === true;
+  cfg.excluded = {};
+  if (parsed.excluded && typeof parsed.excluded === 'object' && !Array.isArray(parsed.excluded)) {
+    const repoKeys = new Set(cfg.repos.map(pathKey));
+    for (const [key, list] of Object.entries(parsed.excluded)) {
+      if (!repoKeys.has(key) || !Array.isArray(list)) continue;
+      const unique = list.filter((p, idx) => typeof p === 'string' && p && list.indexOf(p) === idx);
+      if (unique.length) cfg.excluded[key] = unique;
+    }
+  }
   cfg.showAdd = parsed.showAdd === true;
+  cfg.addMode = ADD_MODES.includes(parsed.addMode) ? parsed.addMode : 'existing';
+  cfg.confirmRemove = typeof parsed.confirmRemove === 'string' && parsed.confirmRemove.trim()
+    ? normalizePath(parsed.confirmRemove)
+    : null;
   cfg.tab = PAGES.includes(parsed.tab) ? parsed.tab : 'changes';
+  for (const key of ['filePage', 'branchPage', 'historyPage']) {
+    const value = parsed[key];
+    cfg[key] = Number.isInteger(value) && value >= 0 ? value : 0;
+  }
   return cfg;
 }
 
@@ -171,6 +194,61 @@ function cleanGitError(message) {
   return lines.join('；').slice(0, 600);
 }
 
+function friendlyGitError(message) {
+  const raw = cleanGitError(message);
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes('author identity unknown')
+    || lower.includes('please tell me who you are')
+    || lower.includes('unable to auto-detect email')
+  ) {
+    return 'Git 提交身份未配置：请先在终端执行 git config user.name 与 git config user.email 后重试。';
+  }
+  if (
+    lower.includes('authentication failed')
+    || lower.includes('could not read username')
+    || lower.includes('could not read password')
+    || lower.includes('terminal prompts disabled')
+    || lower.includes('permission denied')
+    || lower.includes('publickey')
+  ) {
+    return 'Git 认证失败：请先在系统终端完成该仓库的账号或 SSH 配置（AppDock 不保存凭据）。';
+  }
+  if (
+    lower.includes('non-fast-forward')
+    || lower.includes('fetch first')
+    || lower.includes('not possible to fast-forward')
+    || lower.includes('diverging branches')
+    || (lower.includes('rejected') && lower.includes('push'))
+  ) {
+    return '远程有本地没有的新提交，且历史已分叉：请先拉取合并后再推送。';
+  }
+  if (
+    lower.includes('your local changes')
+    || lower.includes('would be overwritten')
+    || lower.includes('please commit your changes')
+    || lower.includes('stash them')
+  ) {
+    return '当前分支有未提交的修改：请先提交或暂存后再切换分支或拉取。';
+  }
+  if (
+    lower.includes('could not resolve host')
+    || lower.includes('failed to connect')
+    || lower.includes('connection timed out')
+    || lower.includes('unable to access')
+    || lower.includes('network is unreachable')
+  ) {
+    return '无法连接远程仓库：请检查网络或代理设置后重试。';
+  }
+  if (lower.includes('index.lock') || lower.includes('another git process')) {
+    return 'Git 仓库正被另一个 Git 操作占用，请稍后重试。';
+  }
+  if (lower.includes('not a git repository')) {
+    return '该目录不是 Git 仓库。';
+  }
+  return raw || 'Git 操作失败';
+}
+
 function git(cwd, args, opts = {}) {
   const timeout = opts.timeout ?? 15000;
   const res = spawnSync('git', args, {
@@ -187,13 +265,13 @@ function git(cwd, args, opts = {}) {
     }
     if (res.error.code === 'ETIMEDOUT') {
       const subcommand = args[0] === '-c' ? (args[2] || '') : (args[0] || '');
-      throw new Error(`git ${subcommand} 执行超时（${Math.round(timeout / 1000)} 秒）`);
+      throw new Error(`git ${subcommand} 执行超时（${Math.round(timeout / 1000)} 秒）：请检查网络、凭据或仓库大小后重试`);
     }
     throw new Error(`执行 git 失败：${res.error.message}`);
   }
   if (res.status !== 0 && !opts.allowFail) {
     const text = (res.stderr || '').trim() || (res.stdout || '').trim() || `退出码 ${res.status}`;
-    throw new Error(cleanGitError(text));
+    throw new Error(friendlyGitError(text));
   }
   return {
     ok: res.status === 0,
@@ -209,10 +287,6 @@ function gitProbe(cwd, args, opts = {}) {
   } catch (err) {
     return { ok: false, status: -1, stdout: '', stderr: '', error: err.message };
   }
-}
-
-function hasHead(repo) {
-  return gitProbe(repo, ['rev-parse', '--verify', '--quiet', 'HEAD'], { timeout: 8000 }).ok;
 }
 
 function getRemotes(repo) {
@@ -322,28 +396,16 @@ function getStatus(repo) {
   return parseStatus(res.stdout);
 }
 
-function stagedEntries(entries) {
-  return entries.filter((e) => !e.untracked && !e.unmerged && e.staged !== '.');
-}
-
-function unstagedEntries(entries) {
-  return entries.filter((e) => e.untracked || e.unmerged || (e.worktree !== '.' && e.worktree !== '?'));
-}
-
 function readRepoSummary(repoPath) {
   const name = path.basename(repoPath) || repoPath;
   try {
     const st = getStatus(repoPath);
-    const staged = stagedEntries(st.entries);
-    const unstaged = unstagedEntries(st.entries);
     return {
       ok: true,
       path: repoPath,
       name,
       branch: st.branch,
       entries: st.entries,
-      staged,
-      unstaged,
       error: null,
     };
   } catch (err) {
@@ -353,8 +415,6 @@ function readRepoSummary(repoPath) {
       name,
       branch: null,
       entries: [],
-      staged: [],
-      unstaged: [],
       error: err.message,
     };
   }
@@ -436,14 +496,19 @@ function untrackedPreview(repo, filePath) {
   return [note, ...shown].join('\n');
 }
 
-function getFileDiff(repo, entry, staged) {
+function getFileDiff(repo, entry, options = {}) {
   if (!entry) return '该文件已不在变更列表中。';
-  if (!staged && entry.untracked) {
+  if (entry.untracked) {
     return untrackedPreview(repo, entry.path);
   }
+  // 勾选只是「是否包含在本次提交」的应用状态，不改变 Git index；
+  // 这里统一展示工作区相对 HEAD 的完整差异（尚无提交时展示暂存区初始内容）。
   const args = ['-c', 'core.quotepath=false', 'diff', '--no-color'];
-  if (staged) args.push('--cached');
-  args.push('--', entry.path);
+  if (options.unborn === true) args.push('--cached');
+  else args.push('HEAD');
+  args.push('--');
+  if (entry.origPath) args.push(entry.origPath);
+  args.push(entry.path);
   const res = gitProbe(repo, args, { timeout: 12000 });
   if (!res.ok) return `读取差异失败：${cleanGitError(res.stderr || res.error || '')}`;
   const out = res.stdout.trimEnd();
@@ -520,6 +585,45 @@ function inputNode(key, placeholder, opts = {}) {
   return node;
 }
 
+function clearedCommitDraft() {
+  return { commitSummary: '', commitDescription: '', commitMessage: '' };
+}
+
+function paginate(items, page, pageSize) {
+  const list = Array.isArray(items) ? items : [];
+  const total = Math.max(1, Math.ceil(list.length / pageSize));
+  const current = Math.min(Math.max(0, Number.isInteger(page) ? page : 0), total - 1);
+  const start = current * pageSize;
+  return {
+    items: list.slice(start, start + pageSize),
+    page: current,
+    total,
+    count: list.length,
+    start,
+  };
+}
+
+function pager(section, info, label) {
+  if (info.total <= 1) return [];
+  return [
+    row([
+      btn(`page-${section}-prev`, '上一页', 'setPage', { section, page: info.page - 1 }, {
+        tone: 'muted',
+        disabled: info.page <= 0,
+      }),
+      txt(`${label} ${info.page + 1} / ${info.total}（共 ${info.count}）`, {
+        size: 'micro',
+        tone: 'muted',
+        grow: true,
+      }),
+      btn(`page-${section}-next`, '下一页', 'setPage', { section, page: info.page + 1 }, {
+        tone: 'muted',
+        disabled: info.page >= info.total - 1,
+      }),
+    ], { gap: 6 }),
+  ];
+}
+
 const CODE_INFO = {
   M: { short: 'M', tone: 'warn' },
   A: { short: 'A', tone: 'ok' },
@@ -594,8 +698,6 @@ function summaryFromCache(s) {
     name: s.name || '',
     branch: s.branch || null,
     entries: Array.isArray(s.entries) ? s.entries : [],
-    staged: s.ok === true ? stagedEntries(s.entries || []) : [],
-    unstaged: s.ok === true ? unstagedEntries(s.entries || []) : [],
     error: s.error || null,
   };
 }
@@ -623,43 +725,79 @@ function buildContext(cfg, options = {}) {
   }
   const activePath = resolveActive(cfg);
   const summaries = new Map();
-  const toSummarize = cfg.repos.slice(0, MAX_REPOS_SHOWN);
-  if (activePath && !toSummarize.some((r) => samePath(r, activePath))) toSummarize.push(activePath);
-  for (const repo of toSummarize) {
-    const key = pathKey(repo);
-    const cached = !fresh ? summaryFromCache(cache.repos[key]) : null;
-    if (cached) {
-      summaries.set(key, cached);
-    } else {
-      const summary = readRepoSummary(repo);
-      summaries.set(key, summary);
-      cacheSummary(cache, summary);
-      cacheChanged = true;
-    }
+  for (const repo of cfg.repos) {
+    const cached = summaryFromCache(cache.repos[pathKey(repo)]);
+    if (cached) summaries.set(pathKey(repo), cached);
   }
-  const active = activePath ? (summaries.get(pathKey(activePath)) || null) : null;
-  if (active && active.ok) {
+  let active = null;
+  if (activePath) {
     const activeKey = pathKey(activePath);
-    if (detailsFresh || !cache.branches[activeKey] || !cache.history[activeKey]) {
-      cache.branches[activeKey] = getBranches(activePath);
-      cache.history[activeKey] = active.branch.unborn
-        ? { ok: true, commits: [], error: null }
-        : getHistory(activePath);
+    const cachedActive = summaryFromCache(cache.repos[activeKey]);
+    if (options.useCachedSummary === true && cachedActive) {
+      active = cachedActive;
+    } else {
+      active = readRepoSummary(activePath);
+      cacheSummary(cache, active);
       cacheChanged = true;
     }
-    active.branches = cache.branches[activeKey];
-    active.history = cache.history[activeKey];
+    summaries.set(activeKey, active);
+    if (active.ok) {
+      if (detailsFresh || !cache.branches[activeKey] || !cache.history[activeKey]) {
+        cache.branches[activeKey] = getBranches(activePath);
+        cache.history[activeKey] = active.branch.unborn
+          ? { ok: true, commits: [], error: null }
+          : getHistory(activePath, 50);
+        cacheChanged = true;
+      }
+      active.branches = cache.branches[activeKey];
+      active.history = cache.history[activeKey];
+      if (detailsFresh || !Array.isArray(cache.remotes[activeKey])) {
+        cache.remotes[activeKey] = getRemotes(activePath);
+        cacheChanged = true;
+      }
+      active.remotes = cache.remotes[activeKey];
+    }
   }
   if (cacheChanged) saveCache(cache);
-  return { cfg, activePath, summaries, active, cache, fresh };
+  return { cfg, activePath, summaries, active, cache, fresh, state: options.state || {} };
 }
 
-function cachedFileDiff(ctx, repo, entry, staged) {
+/// 当前仓库被排除在本次提交之外的相对路径集合。
+function excludedPaths(cfg, repo) {
+  const list = cfg.excluded[pathKey(repo)];
+  return new Set(Array.isArray(list) ? list : []);
+}
+
+/// 清理已不在改动列表（或已变成冲突）的旧排除项，避免文件再次改动时沿用过期勾选状态。
+function pruneExcluded(cfg, repo, entries) {
+  const key = pathKey(repo);
+  const list = cfg.excluded[key];
+  if (!Array.isArray(list) || !list.length) return false;
+  const selectable = new Set(entries.filter((e) => !e.unmerged).map((e) => e.path));
+  const kept = list.filter((p) => selectable.has(p));
+  if (kept.length === list.length) return false;
+  if (kept.length) cfg.excluded[key] = kept;
+  else delete cfg.excluded[key];
+  return true;
+}
+
+function clearExcluded(cfg, repo) {
+  delete cfg.excluded[pathKey(repo)];
+}
+
+/// 勾选切换与全选/全不选只需要最近一次纳入缓存的状态条目；缓存缺失时回退实时 git status。
+function selectionEntries(repo) {
+  const cached = loadCache().repos[pathKey(repo)];
+  if (cached && cached.ok === true && Array.isArray(cached.entries)) return cached.entries;
+  return getStatus(repo).entries;
+}
+
+function cachedFileDiff(ctx, repo, entry, options = {}) {
   if (!entry) return '该文件已不在变更列表中。';
-  const key = `${pathKey(repo)}|${staged ? 'staged' : 'worktree'}|${entry.path}`;
+  const key = `${pathKey(repo)}|head|${entry.origPath || ''}|${entry.path}`;
   const existing = ctx.cache.diffs[key];
   if (typeof existing === 'string') return existing;
-  const diff = getFileDiff(repo, entry, staged);
+  const diff = getFileDiff(repo, entry, options);
   ctx.cache.diffs[key] = diff;
   saveCache(ctx.cache);
   return diff;
@@ -675,10 +813,6 @@ function cachedCommitDiff(ctx, repo, hash) {
   return diff;
 }
 
-function repoSummaryOf(ctx, repo) {
-  return ctx.summaries.get(pathKey(repo)) || readRepoSummary(repo);
-}
-
 function icon(name, size, tone) {
   return { type: 'icon', name, size, tone };
 }
@@ -687,109 +821,215 @@ function checkbox(key, checked, label, action, args = {}) {
   return { type: 'checkbox', key, checked: Boolean(checked), label, action, args };
 }
 
-function addRepoControls() {
-  return col(6, [
-    inputNode('repoPath', '本地仓库路径，例如 E:\\Projects\\repo', {
-      label: '本地仓库路径',
-      grow: false,
-      submitAction: 'addRepo',
-    }),
-    row([
-      btn('add-repo-btn', '添加', 'addRepo', {}, { icon: 'plus', tone: 'accent', primary: true, grow: true }),
-      btn('init-repo-btn', '初始化', 'initRepo', {}, { tone: 'default', grow: true }),
-    ], { gap: 6 }),
-  ]);
+function selectNode(key, value, options, action, args = {}, opts = {}) {
+  const node = {
+    type: 'select',
+    key,
+    value: value || '',
+    placeholder: opts.placeholder || '请选择',
+    action,
+    args,
+    options,
+    grow: opts.grow !== false,
+  };
+  if (opts.disabled) node.disabled = true;
+  return node;
 }
 
-function cloneControls(cfg) {
-  const toggle = btn(
-    'toggle-clone-btn',
-    cfg.showClone ? '收起克隆' : '克隆远程仓库',
-    'toggleClone',
-    {},
-    { icon: 'download', tone: 'muted' },
-  );
-  if (!cfg.showClone) return row([toggle]);
-  return col(6, [
-    row([toggle]),
-    inputNode('cloneUrl', '远程仓库地址，例如 https://github.com/owner/repo.git', {
-      label: '克隆地址',
-      grow: false,
-    }),
-    inputNode('clonePath', '克隆到本地目录，例如 E:\\Projects\\repo', {
-      label: '克隆目标目录',
-      grow: false,
-      submitAction: 'cloneRepo',
-    }),
-    row([btn('clone-repo-btn', '克隆', 'cloneRepo', {}, { icon: 'download', tone: 'default' })]),
-  ]);
+function dialogNode(key, title, children, opts = {}) {
+  const node = {
+    type: 'dialog',
+    key,
+    title,
+    tone: opts.tone || 'default',
+    width: opts.width || 560,
+    children,
+  };
+  if (opts.icon) node.icon = opts.icon;
+  if (opts.dismissAction) {
+    node.dismissAction = opts.dismissAction;
+    node.dismissArgs = opts.dismissArgs || {};
+  }
+  return node;
 }
 
-function repoRows(ctx) {
-  const { cfg } = ctx;
-  const list = [];
-  const shown = cfg.repos.slice(0, MAX_REPOS_SHOWN);
-  shown.forEach((repo, index) => {
-    const summary = repoSummaryOf(ctx, repo);
-    const isActive = ctx.activePath ? samePath(repo, ctx.activePath) : false;
-    const rowChildren = [
-      btn(`repo-open-${index}`, summary.name, 'selectRepo', { path: repo }, {
-        icon: isActive ? 'folder' : undefined,
-        tone: isActive ? 'accent' : 'default',
-        grow: true,
-        align: 'start',
-      }),
-    ];
-    if (!summary.ok) {
-      rowChildren.push(badge('错误', 'danger'));
-    } else {
-      const dirty = summary.staged.length + summary.unstaged.length;
-      if (dirty > 0) rowChildren.push(badge(`${dirty}`, isActive ? 'accent' : 'muted'));
-    }
-    list.push(row(rowChildren, { gap: 4, align: 'center' }));
-  });
-  if (cfg.repos.length > MAX_REPOS_SHOWN) {
-    list.push(txt(`还有 ${cfg.repos.length - MAX_REPOS_SHOWN} 个仓库未显示。`, {
+/// 添加仓库使用宿主弹窗（宿主渲染遮罩、标题栏、关闭/取消与 Esc）。
+function addRepoDialog(ctx) {
+  const cfg = ctx.cfg;
+  const mode = ADD_MODES.includes(cfg.addMode) ? cfg.addMode : 'existing';
+  const modeRow = row([
+    btn('add-mode-existing-btn', '已有仓库', 'setAddMode', { mode: 'existing' }, {
+      tone: mode === 'existing' ? 'accent' : 'muted',
+      grow: true,
+    }),
+    btn('add-mode-init-btn', '初始化', 'setAddMode', { mode: 'init' }, {
+      tone: mode === 'init' ? 'accent' : 'muted',
+      grow: true,
+    }),
+    btn('add-mode-clone-btn', '克隆远程', 'setAddMode', { mode: 'clone' }, {
+      tone: mode === 'clone' ? 'accent' : 'muted',
+      grow: true,
+    }),
+  ], { gap: 4 });
+  const fields = [modeRow];
+  let submit;
+  if (mode === 'init') {
+    fields.push(inputNode('repoPath', '要初始化的目录，例如 E:\\Projects\\new-repo', {
+      label: '初始化目录',
+      submitAction: 'initRepo',
+    }));
+    fields.push(txt('在指定目录执行 git init；新建目录或已有非 Git 目录均可，已是仓库的目录不会重复初始化。', {
       size: 'micro',
       tone: 'muted',
       wrap: true,
     }));
+    submit = btn('init-repo-btn', '初始化仓库', 'initRepo', {}, {
+      icon: 'plus',
+      tone: 'accent',
+      primary: true,
+      grow: true,
+    });
+  } else if (mode === 'clone') {
+    fields.push(inputNode('cloneUrl', '远程仓库地址，例如 https://github.com/owner/repo.git', {
+      label: '克隆地址',
+    }));
+    fields.push(inputNode('clonePath', '克隆到本地目录，例如 E:\\Projects\\repo', {
+      label: '克隆目标目录',
+      submitAction: 'cloneRepo',
+    }));
+    fields.push(txt('目标目录需不存在或为空；网络较慢时可能超时，失败会自动清理未完成的目录。', {
+      size: 'micro',
+      tone: 'muted',
+      wrap: true,
+    }));
+    submit = btn('clone-repo-btn', '克隆仓库', 'cloneRepo', {}, {
+      icon: 'download',
+      tone: 'accent',
+      primary: true,
+      grow: true,
+    });
+  } else {
+    fields.push(inputNode('repoPath', '已有本地仓库路径，例如 E:\\Projects\\repo', {
+      label: '本地仓库路径',
+      submitAction: 'addRepo',
+    }));
+    fields.push(txt('把已有的本地 Git 仓库加入列表，不会移动或复制文件。', {
+      size: 'micro',
+      tone: 'muted',
+      wrap: true,
+    }));
+    submit = btn('add-repo-btn', '添加仓库', 'addRepo', {}, {
+      icon: 'plus',
+      tone: 'accent',
+      primary: true,
+      grow: true,
+    });
   }
-  if (!cfg.repos.length) {
-    list.push(txt('暂无仓库。使用上方输入添加本地仓库，或初始化 / 克隆新仓库。', {
+  fields.push(row([
+    btn('add-cancel-btn', '取消', 'toggleAdd', {}, { tone: 'muted' }),
+    submit,
+  ], { gap: 8, align: 'center' }));
+  return dialogNode('add-repo-dialog', '添加仓库', fields, {
+    icon: 'plus',
+    tone: 'accent',
+    width: 620,
+    dismissAction: 'toggleAdd',
+  });
+}
+
+function repoOptions(ctx) {
+  const { cfg } = ctx;
+  return cfg.repos.map((repo) => {
+    const option = {
+      value: repo,
+      label: path.basename(repo) || repo,
+      args: { path: repo },
+    };
+    const summary = ctx.summaries.get(pathKey(repo));
+    if (!summary) return option;
+    if (!summary.ok) {
+      option.badge = '错误';
+      option.tone = 'danger';
+      return option;
+    }
+    const dirty = Array.isArray(summary.entries) ? summary.entries.length : 0;
+    if (dirty > 0) {
+      option.badge = `${dirty}`;
+      option.tone = ctx.activePath && samePath(repo, ctx.activePath) ? 'accent' : 'muted';
+    }
+    return option;
+  });
+}
+
+function repoSelectNode(ctx) {
+  const options = repoOptions(ctx);
+  return selectNode('repo-select', ctx.activePath || '', options, 'selectRepo', {}, {
+    placeholder: '暂无仓库',
+    disabled: options.length === 0,
+  });
+}
+
+function repoActionsRow(a) {
+  const caps = syncCapabilities(a);
+  return row([
+    btn('sync-fetch-btn', '获取', 'fetch', {}, {
+      icon: 'download',
+      tone: 'muted',
+      disabled: !caps.canFetch,
+    }),
+    btn('open-folder-btn', '打开目录', 'openFolder', {}, {
+      icon: 'folder',
+      tone: 'muted',
+    }),
+    btn('page-refresh-btn', '刷新', 'refresh', {}, {
+      icon: 'refresh',
+      tone: 'muted',
+    }),
+    btn('ask-remove-btn', '移除', 'askRemove', { path: a.path }, {
+      icon: 'trash',
+      tone: 'danger',
+    }),
+  ], { gap: 4 });
+}
+
+function repoPanel(ctx) {
+  const a = ctx.active;
+  const children = [];
+  if (a?.ok) {
+    children.push(repoActionsRow(a));
+    const caps = syncCapabilities(a);
+    if (!caps.hasRemote) {
+      children.push(txt('未配置远程仓库：先在终端 git remote add origin <地址>，再点「刷新」。', {
+        size: 'micro',
+        tone: 'muted',
+        wrap: true,
+      }));
+    } else if (!caps.hasUpstream) {
+      children.push(txt('当前分支未设置上游分支：首次推送会自动关联，拉取前需先推送一次。', {
+        size: 'micro',
+        tone: 'muted',
+        wrap: true,
+      }));
+    }
+  } else if (!ctx.cfg.repos.length) {
+    children.push(txt('暂无仓库。点击上方「添加」选择已有仓库、初始化或克隆新仓库。', {
       size: 'small',
       tone: 'muted',
       wrap: true,
     }));
   }
-  return list;
-}
-
-function repoPanel(ctx) {
-  const { cfg } = ctx;
-  const showAdd = cfg.showAdd || !cfg.repos.length;
-  const children = [];
-  if (showAdd) {
-    children.push(addRepoControls());
-    children.push(cloneControls(cfg));
-    children.push(divider());
-  }
-  const rows = repoRows(ctx);
-  if (rows.length) {
-    const height = Math.min(rows.length * 36 + 4, 150);
-    children.push(col(4, rows, { height, scroll: rows.length > 4, padY: 2 }));
-  }
   return col(8, children);
 }
 
-function buildChangedFiles(a) {
+function buildChangedFiles(a, excluded = new Set()) {
   return (a.entries || []).map((entry) => {
     const hasStaged = !entry.untracked && !entry.unmerged && entry.staged !== '.';
     const hasUnstaged = entry.untracked || entry.unmerged || (entry.worktree !== '.' && entry.worktree !== '?');
     const code = hasUnstaged
       ? (entry.untracked ? '?' : (entry.unmerged ? 'U' : entry.worktree))
       : entry.staged;
-    return { entry, hasStaged, hasUnstaged, code };
+    const included = !entry.unmerged && !excluded.has(entry.path);
+    return { entry, code, included };
   });
 }
 
@@ -813,20 +1053,34 @@ function effectiveCommit(cfg, commits) {
 
 function fileListNodes(ctx, files, selectedPath) {
   const nodes = [];
-  const shown = files.slice(0, 40);
-  shown.forEach((item, index) => {
+  files.forEach((item, index) => {
     const entry = item.entry;
     const info = codeInfo(item.code);
     const label = entry.origPath ? `${entry.path} ← ${entry.origPath}` : entry.path;
     const selected = selectedPath === entry.path;
+    if (entry.unmerged) {
+      nodes.push(row([
+        badge('U', 'danger'),
+        btn(`file-open-${index}`, label, 'viewDiff', {
+          path: entry.path,
+        }, {
+          grow: true,
+          align: 'start',
+          tone: selected ? 'accent' : 'default',
+        }),
+        btn(`file-resolve-${index}`, '标记已解决', 'markResolved', { path: entry.path }, {
+          tone: 'default',
+        }),
+      ], { gap: 6, align: 'center' }));
+      return;
+    }
     nodes.push(row([
-      checkbox(`file-check-${index}`, item.hasStaged, `暂存或取消暂存 ${entry.path}`, 'toggleStage', {
+      checkbox(`file-check-${index}`, item.included, `包含在本次提交中 ${entry.path}`, 'toggleInclude', {
         path: entry.path,
       }),
       badge(info.short, info.tone),
       btn(`file-open-${index}`, label, 'viewDiff', {
         path: entry.path,
-        staged: item.hasStaged && !item.hasUnstaged,
       }, {
         grow: true,
         align: 'start',
@@ -834,36 +1088,41 @@ function fileListNodes(ctx, files, selectedPath) {
       }),
     ], { gap: 6, align: 'center' }));
   });
-  if (files.length > shown.length) {
-    nodes.push(txt(`还有 ${files.length - shown.length} 个文件未显示，可先全部暂存。`, {
-      size: 'micro',
-      tone: 'muted',
-      wrap: true,
-    }));
-  }
   if (!nodes.length) {
     nodes.push(txt('工作区干净，没有待提交的改动。', { size: 'small', tone: 'muted', wrap: true }));
   }
   return nodes;
 }
 
+function selectionStats(files) {
+  const conflicts = files.filter((item) => item.entry.unmerged).length;
+  const selectable = files.filter((item) => !item.entry.unmerged);
+  const included = selectable.filter((item) => item.included).length;
+  return {
+    conflicts,
+    selectable: selectable.length,
+    included,
+    excluded: selectable.length - included,
+  };
+}
+
 function commitBox(ctx) {
   const a = ctx.active;
-  const staged = a.staged;
-  return col(6, [
+  const stats = selectionStats(buildChangedFiles(a, ctx.excluded));
+  const hasConflicts = stats.conflicts > 0;
+  const disabled = hasConflicts || stats.included === 0;
+  const children = [
     inputNode('commitSummary', '摘要（必填）', {
       label: '提交摘要',
-      grow: false,
     }),
     inputNode('commitDescription', '描述（可选）', {
       label: '提交描述',
       multiline: true,
-      grow: false,
     }),
     btn(
       'commit-btn',
-      staged.length
-        ? `提交 ${staged.length} 个文件到 ${a.branch.label}`
+      stats.included
+        ? `提交 ${stats.included} 个文件到 ${a.branch.label}`
         : `提交到 ${a.branch.label}`,
       'commit',
       {},
@@ -872,31 +1131,54 @@ function commitBox(ctx) {
         tone: 'accent',
         primary: true,
         grow: true,
-        disabled: staged.length === 0,
+        disabled,
       },
     ),
-  ], { gap: 6 });
+  ];
+  if (hasConflicts) {
+    children.push(txt(`有 ${stats.conflicts} 个冲突文件未解决，解决并「标记已解决」后才能提交。`, {
+      size: 'micro',
+      tone: 'danger',
+      wrap: true,
+    }));
+  } else if (stats.included === 0) {
+    children.push(txt(
+      stats.selectable > 0 ? '勾选要包含在本次提交中的文件。' : '工作区没有待提交的改动。',
+      { size: 'micro', tone: 'muted', wrap: true },
+    ));
+  }
+  return col(6, children);
 }
 
 function branchListNodes(ctx) {
   const a = ctx.active;
   const info = a.branches || { ok: true, branches: [], error: null };
+  const createRow = row([
+    inputNode('newBranch', '新分支名', {
+      label: '新分支名',
+      grow: true,
+      submitAction: 'createBranch',
+    }),
+    btn('create-branch-btn', '创建', 'createBranch', {}, {
+      icon: 'plus',
+      tone: 'default',
+    }),
+  ], { gap: 6 });
   if (!info.ok) {
     return [
       txt(`读取分支失败：${info.error}`, { size: 'small', tone: 'danger', wrap: true, maxLines: 3 }),
-      row([
-        inputNode('newBranch', '新分支名', { label: '新分支名', grow: true, submitAction: 'createBranch' }),
-        btn('create-branch-btn', '创建', 'createBranch', {}, { icon: 'plus', tone: 'default' }),
-      ], { gap: 6 }),
+      btn('retry-branches-btn', '重试', 'refresh', {}, { icon: 'refresh', tone: 'muted' }),
+      createRow,
     ];
   }
+  const paged = paginate(info.branches, ctx.cfg.branchPage, MAX_BRANCHES_SHOWN);
   const children = [
     row([
       txt(`分支 · ${info.branches.length}`, { size: 'small', tone: 'muted', grow: true }),
     ]),
   ];
-  const shown = info.branches.slice(0, MAX_BRANCHES_SHOWN);
-  shown.forEach((b, index) => {
+  paged.items.forEach((b, offset) => {
+    const index = paged.start + offset;
     const rowChildren = [
       txt(b.name, { grow: true, truncate: true, size: 'small' }),
     ];
@@ -910,20 +1192,15 @@ function branchListNodes(ctx) {
     }
     children.push(row(rowChildren, { gap: 6 }));
   });
-  if (info.branches.length > MAX_BRANCHES_SHOWN) {
-    children.push(txt(`还有 ${info.branches.length - MAX_BRANCHES_SHOWN} 个分支未显示。`, {
+  children.push(...pager('branches', paged, '分支'));
+  if (!info.branches.length) {
+    children.push(txt('当前仓库还没有本地分支（尚无提交时需先完成第一次提交）。', {
       size: 'micro',
       tone: 'muted',
+      wrap: true,
     }));
   }
-  children.push(row([
-    inputNode('newBranch', '新分支名', {
-      label: '新分支名',
-      grow: true,
-      submitAction: 'createBranch',
-    }),
-    btn('create-branch-btn', '创建', 'createBranch', {}, { icon: 'plus', tone: 'default' }),
-  ], { gap: 6 }));
+  children.push(createRow);
   return children;
 }
 
@@ -938,7 +1215,7 @@ function commitListNodes(ctx, commits, selectedHash) {
     ));
     return nodes;
   }
-  commits.slice(0, MAX_HISTORY_SHOWN).forEach((commit, index) => {
+  commits.forEach((commit, index) => {
     const selected = selectedHash === commit.hash;
     nodes.push(col(2, [
       btn(`commit-open-${index}`, commit.subject, 'selectCommit', { hash: commit.hash }, {
@@ -959,27 +1236,27 @@ function commitListNodes(ctx, commits, selectedHash) {
 function leftPane(ctx) {
   const { cfg } = ctx;
   const a = ctx.active;
-  if (cfg.tab !== 'changes' && cfg.tab !== 'history') cfg.tab = 'changes';
+  if (!PAGES.includes(cfg.tab)) cfg.tab = 'changes';
   const header = row([
     icon('folder', 14, 'header-muted'),
-    txt('仓库', { size: 'body', tone: 'header', grow: true }),
-    txt(`${cfg.repos.length} 个`, { size: 'micro', tone: 'header-muted' }),
+    repoSelectNode(ctx),
+    btn('toggle-add-btn', cfg.showAdd ? '取消' : '添加', 'toggleAdd', {}, {
+      icon: cfg.showAdd ? 'close' : 'plus',
+      tone: cfg.showAdd ? 'muted' : 'accent',
+    }),
   ], { gap: 6, align: 'center', padX: 14, padY: 10, surface: 'header' });
   const children = [repoPanel(ctx), divider()];
 
   if (!a?.ok) {
-    children.push(txt(
-      a ? `无法读取 ${a.name}：${a.error}` : '在左侧添加、初始化或克隆一个本地仓库后开始使用。',
-      { size: 'small', tone: a ? 'danger' : 'muted', wrap: true },
-    ));
     return col(0, [
       header,
       col(12, children, { padX: 14, padY: 10, grow: true }),
     ], { width: 372, surface: 'panel' });
   }
 
-  const files = buildChangedFiles(a);
+  const files = buildChangedFiles(a, ctx.excluded);
   const selectedFile = effectiveFile(cfg, files);
+  const stats = selectionStats(files);
   children.push(row([
     btn('tab-changes-btn', files.length ? `变更 · ${files.length}` : '变更', 'setTab', { tab: 'changes' }, {
       tone: cfg.tab === 'changes' ? 'accent' : 'muted',
@@ -989,38 +1266,48 @@ function leftPane(ctx) {
       tone: cfg.tab === 'history' ? 'accent' : 'muted',
       grow: true,
     }),
-  ], { gap: 6 }));
+    btn('tab-branches-btn', '分支', 'setTab', { tab: 'branches' }, {
+      tone: cfg.tab === 'branches' ? 'accent' : 'muted',
+      grow: true,
+    }),
+  ], { gap: 4 }));
 
   if (cfg.tab === 'changes') {
-    const stagedCount = a.staged.length;
-    const unstagedCount = a.unstaged.length;
     children.push(row([
-      txt(`更改 ${files.length} 个文件`, { size: 'small', tone: 'muted', grow: true }),
-      btn('stage-all-btn', '全部暂存', 'stageAll', {}, {
-        icon: 'plus',
+      txt(
+        `更改 ${files.length} 个文件${stats.conflicts ? ` · 冲突 ${stats.conflicts}` : ''}${stats.included !== files.length ? ` · 已选 ${stats.included}` : ''}`,
+        { size: 'small', tone: 'muted', grow: true },
+      ),
+      btn('include-all-btn', '全选', 'includeAll', {}, {
         tone: 'muted',
-        disabled: unstagedCount === 0,
+        disabled: stats.selectable === 0 || stats.excluded === 0,
       }),
-      btn('unstage-all-btn', '全部取消', 'unstageAll', {}, {
+      btn('exclude-all-btn', '全不选', 'excludeAll', {}, {
         tone: 'muted',
-        disabled: stagedCount === 0,
+        disabled: stats.included === 0,
       }),
     ], { gap: 6 }));
-    children.push(col(4, fileListNodes(ctx, files, selectedFile?.entry.path || null), {
-      grow: true,
-      scroll: true,
-      padY: 2,
-    }));
+    if (stats.conflicts > 0) {
+      children.push(txt(`有 ${stats.conflicts} 个冲突文件未解决：先在编辑器中处理，再点「标记已解决」；未解决前无法提交。`, {
+        size: 'micro',
+        tone: 'danger',
+        wrap: true,
+      }));
+    }
+    const pagedFiles = paginate(files, cfg.filePage, MAX_FILES_SHOWN);
+    children.push(col(4, [
+      ...fileListNodes(ctx, pagedFiles.items, selectedFile?.entry.path || null),
+      ...pager('files', pagedFiles, '文件'),
+    ], { grow: true, scroll: true, padY: 2 }));
     children.push(divider());
     children.push(commitBox(ctx));
-  } else {
+  } else if (cfg.tab === 'history') {
     const info = a.history || { ok: true, commits: [], error: null };
     const commits = info.ok ? info.commits : [];
     const selected = effectiveCommit(cfg, commits);
+    const pagedCommits = paginate(commits, cfg.historyPage, MAX_HISTORY_SHOWN);
     const list = [
-      ...branchListNodes(ctx),
-      divider(),
-      txt(`最近提交 · ${commits.length}`, { size: 'small', tone: 'muted' }),
+      txt(`提交历史 · ${commits.length}`, { size: 'small', tone: 'muted' }),
     ];
     if (!info.ok) {
       list.push(txt(`读取提交历史失败：${info.error}`, {
@@ -1029,10 +1316,14 @@ function leftPane(ctx) {
         wrap: true,
         maxLines: 3,
       }));
+      list.push(btn('retry-history-btn', '重试', 'refresh', {}, { icon: 'refresh', tone: 'muted' }));
     } else {
-      list.push(...commitListNodes(ctx, commits, selected?.hash || null));
+      list.push(...commitListNodes(ctx, pagedCommits.items, selected?.hash || null));
+      list.push(...pager('history', pagedCommits, '提交'));
     }
     children.push(col(4, list, { grow: true, scroll: true, padY: 2 }));
+  } else {
+    children.push(col(4, branchListNodes(ctx), { grow: true, scroll: true, padY: 2 }));
   }
   return col(0, [
     header,
@@ -1044,7 +1335,14 @@ function rightHeader(ctx, selectedFile, selectedCommit) {
   const a = ctx.active;
   if (!a?.ok) return null;
   let contentHeader;
-  if (ctx.cfg.tab === 'history') {
+  if (ctx.cfg.tab === 'branches') {
+    contentHeader = row([
+      icon('code', 14, 'header-muted'),
+      txt('分支', { size: 'small', tone: 'muted' }),
+      txt(a.branch.label, { size: 'small', grow: true, truncate: true }),
+      ...(a.branch.upstream ? [badge(a.branch.upstream, 'muted')] : []),
+    ], { gap: 8, align: 'center' });
+  } else if (ctx.cfg.tab === 'history') {
     if (selectedCommit) {
       contentHeader = row([
         txt(selectedCommit.hash, { size: 'micro', tone: 'muted', mono: true }),
@@ -1064,7 +1362,7 @@ function rightHeader(ctx, selectedFile, selectedCommit) {
           : selectedFile.entry.path,
         { size: 'small', grow: true, truncate: true },
       ),
-      txt(selectedFile.hasUnstaged ? '未暂存差异' : '已暂存差异', {
+      txt(selectedFile.included ? '将包含在本次提交' : '不包含在本次提交', {
         size: 'micro',
         tone: 'muted',
       }),
@@ -1084,19 +1382,31 @@ function rightPane(ctx) {
     return col(10, [
       icon('code', 30, 'muted'),
       txt('开始管理你的 Git 仓库', { size: 'title' }),
-      txt('在左侧添加、初始化或克隆一个本地仓库，然后在这里查看变更、提交、分支和远程同步。', {
+      txt('添加、初始化或克隆一个本地仓库，然后在这里查看变更、提交、分支和远程同步。', {
         size: 'small',
         tone: 'muted',
         wrap: true,
       }),
+      btn('onboarding-add-btn', '添加仓库', 'toggleAdd', {}, {
+        icon: 'plus',
+        tone: 'accent',
+        primary: true,
+      }),
     ], { gap: 8, padX: 18, padY: 22, grow: true, surface: 'panel' });
   }
   if (!a?.ok) {
-    return col(10, [
+    const errorChildren = [
       icon('info', 24, 'danger'),
       txt(a ? `${a.name} 无法读取` : '仓库信息不可用', { size: 'title', tone: 'danger' }),
       txt(a?.error || '', { size: 'small', tone: 'danger', wrap: true, maxLines: 4 }),
-    ], { gap: 8, padX: 18, padY: 22, grow: true, surface: 'panel' });
+    ];
+    if (a) {
+      errorChildren.push(row([
+        btn('retry-repo-btn', '重试', 'refresh', {}, { icon: 'refresh', tone: 'accent' }),
+        btn('retry-remove-btn', '从列表移除', 'askRemove', { path: ctx.activePath }, { icon: 'trash', tone: 'danger' }),
+      ], { gap: 8, align: 'center' }));
+    }
+    return col(10, errorChildren, { gap: 8, padX: 18, padY: 22, grow: true, surface: 'panel' });
   }
 
   const branch = a.branch;
@@ -1116,7 +1426,7 @@ function rightPane(ctx) {
     txt(a.name, { size: 'micro', tone: 'header-muted', truncate: true }),
   ], { gap: 8, align: 'center', padX: 14, padY: 9, surface: 'header' });
 
-  const files = buildChangedFiles(a);
+  const files = buildChangedFiles(a, ctx.excluded);
   const selectedFile = effectiveFile(ctx.cfg, files);
   let selectedCommit = null;
   if (ctx.cfg.tab === 'history') {
@@ -1126,7 +1436,32 @@ function rightPane(ctx) {
   }
   const header = rightHeader(ctx, selectedFile, selectedCommit);
   let diffNodes = [];
-  if (ctx.cfg.tab === 'history') {
+  if (ctx.cfg.tab === 'branches') {
+    const info = a.branches || { ok: false, branches: [], error: '未读取分支' };
+    diffNodes = [
+      txt('分支管理', { size: 'title' }),
+      txt(`当前分支：${a.branch.label}`, { size: 'small' }),
+      txt(
+        a.branch.upstream
+          ? `上游分支：${a.branch.upstream}`
+          : '尚未设置上游分支（首次推送会自动设置）。',
+        { size: 'small', tone: 'muted', wrap: true },
+      ),
+      txt(`本地分支共 ${info.ok ? info.branches.length : 0} 个，可在左侧切换或创建。`, {
+        size: 'small',
+        tone: 'muted',
+        wrap: true,
+      }),
+      txt('切换分支前请先提交或暂存修改；如果本地修改会被覆盖，Git 会拒绝切换并在页面顶部提示原因。', {
+        size: 'small',
+        tone: 'muted',
+        wrap: true,
+      }),
+    ];
+    if (!info.ok) {
+      diffNodes.push(txt(`读取分支失败：${info.error}`, { size: 'small', tone: 'danger', wrap: true }));
+    }
+  } else if (ctx.cfg.tab === 'history') {
     const info = a.history || { ok: false, commits: [], error: '未读取历史' };
     if (!info.ok) {
       diffNodes = [txt(`读取提交历史失败：${info.error}`, { size: 'small', tone: 'danger', wrap: true })];
@@ -1142,8 +1477,7 @@ function rightPane(ctx) {
   } else if (!selectedFile) {
     diffNodes = [txt('工作区干净，没有待提交的改动。', { size: 'small', tone: 'muted', wrap: true })];
   } else {
-    const stagedOnly = selectedFile.hasStaged && !selectedFile.hasUnstaged;
-    diffNodes = diffBlocks(cachedFileDiff(ctx, a.path, selectedFile.entry, stagedOnly));
+    diffNodes = diffBlocks(cachedFileDiff(ctx, a.path, selectedFile.entry, { unborn: a.branch.unborn === true }));
   }
 
   return col(0, [
@@ -1159,28 +1493,87 @@ function rightPane(ctx) {
   ], { grow: true, surface: 'panel' });
 }
 
-function repoActionButtons(ctx) {
-  const { cfg } = ctx;
-  const a = ctx.active;
-  const addOpen = cfg.showAdd && cfg.repos.length > 0;
-  const addBtn = btn('toggle-add-btn', addOpen ? '收起添加' : '添加仓库', 'toggleAdd', {}, {
-    icon: addOpen ? 'close' : 'plus',
-    tone: addOpen ? 'muted' : 'accent',
+function syncCapabilities(a) {
+  if (!a?.ok) {
+    return {
+      hasRemote: false,
+      hasUpstream: false,
+      canFetch: false,
+      canPull: false,
+      canPush: false,
+      remotes: [],
+    };
+  }
+  const branch = a.branch || {};
+  const remotes = Array.isArray(a.remotes) ? a.remotes : [];
+  const hasRemote = remotes.length > 0;
+  const hasUpstream = Boolean(branch.upstream);
+  return {
+    hasRemote,
+    hasUpstream,
+    remotes,
+    canFetch: hasRemote,
+    canPull: hasUpstream,
+    canPush: !branch.unborn && !branch.detached && (hasUpstream || hasRemote),
+  };
+}
+
+/// 移除确认使用宿主确认弹窗；只移除列表登记，不删除本地文件。
+function confirmRemoveDialog(ctx) {
+  const target = ctx.cfg.confirmRemove;
+  const name = path.basename(target) || target;
+  return dialogNode('confirm-remove-dialog', `从列表移除「${name}」？`, [
+    txt('只会从 AppDock 的 Git 仓库列表移除，不会删除本地文件、提交历史或未提交改动；之后仍可重新添加该目录。', {
+      size: 'small',
+      tone: 'muted',
+      wrap: true,
+    }),
+    txt(target, { size: 'micro', tone: 'muted', truncate: true }),
+    row([
+      btn('cancel-remove-btn', '取消', 'cancelRemove', {}, { tone: 'muted' }),
+      btn('confirm-remove-btn', '确认移除', 'removeRepo', { path: target }, {
+        icon: 'trash',
+        tone: 'danger',
+        primary: true,
+        grow: true,
+      }),
+    ], { gap: 8, align: 'center' }),
+  ], {
+    icon: 'trash',
+    tone: 'danger',
+    width: 480,
+    dismissAction: 'cancelRemove',
   });
-  if (!a?.ok) return [addBtn];
-  return [
-    addBtn,
-    btn('sync-fetch-btn', '获取', 'fetch', {}, { icon: 'download', tone: 'default' }),
-    btn('sync-pull-btn', '拉取', 'pull', {}, { icon: 'arrow-left', tone: 'default' }),
-    btn('sync-push-btn', '推送', 'push', {}, { icon: 'arrow-right', tone: 'default' }),
-    btn('open-folder-btn', '打开目录', 'openFolder', {}, { icon: 'folder', tone: 'muted' }),
-    btn('repo-remove-btn', '移除', 'removeRepo', { path: a.path }, { icon: 'trash', tone: 'muted' }),
-  ];
+}
+
+function repoActionButtons(ctx) {
+  const a = ctx.active;
+  const caps = syncCapabilities(a);
+  const buttons = [];
+  if (a?.ok) {
+    buttons.push(btn('sync-pull-btn', '拉取', 'pull', {}, {
+      icon: 'arrow-left',
+      tone: 'default',
+      disabled: !caps.canPull,
+    }));
+    buttons.push(btn('sync-push-btn', '推送', 'push', {}, {
+      icon: 'arrow-right',
+      tone: 'default',
+      disabled: !caps.canPush,
+    }));
+  }
+  return buttons;
 }
 
 function renderPage(cfg, options = {}) {
-  if (cfg.tab !== 'changes' && cfg.tab !== 'history') cfg.tab = 'changes';
+  if (!PAGES.includes(cfg.tab)) cfg.tab = 'changes';
   const ctx = buildContext(cfg, options);
+  if (ctx.active?.ok && ctx.activePath) {
+    if (pruneExcluded(cfg, ctx.activePath, ctx.active.entries || [])) saveConfig(cfg);
+    ctx.excluded = excludedPaths(cfg, ctx.activePath);
+  } else {
+    ctx.excluded = new Set();
+  }
   if (ctx.fresh && options.detailsFresh !== false && ctx.active?.ok) {
     const info = ctx.active.history;
     const latest = info?.ok ? info.commits?.[0] : null;
@@ -1188,11 +1581,13 @@ function renderPage(cfg, options = {}) {
   }
   const topbar = row([
     ...repoActionButtons(ctx),
-    btn('page-refresh-btn', '刷新', 'refresh', {}, { icon: 'refresh', tone: 'muted' }),
   ], { gap: 8, align: 'center' });
-  const ui = col(12, [
+  const content = [
     row([leftPane(ctx), rightPane(ctx)], { gap: 20, grow: true, align: 'stretch' }),
-  ], { grow: true });
+  ];
+  if (cfg.showAdd) content.push(addRepoDialog(ctx));
+  if (cfg.confirmRemove) content.push(confirmRemoveDialog(ctx));
+  const ui = col(12, content, { grow: true });
   return { ui, topbar };
 }
 
@@ -1214,17 +1609,6 @@ function requireActive(cfg) {
 
 function findEntry(entries, filePath) {
   return entries.find((e) => e.path === filePath) || null;
-}
-
-function unstageEntry(repo, entry, withHead) {
-  const targets = [entry.path];
-  if (entry.origPath) targets.push(entry.origPath);
-  if (withHead) {
-    // 重命名条目同时涉及新路径与原路径，两个都要取消暂存，否则会残留一条已暂存的删除记录。
-    git(repo, ['restore', '--staged', '--', ...targets], { timeout: 12000 });
-  } else {
-    git(repo, ['rm', '--cached', '-r', '-q', '--', ...targets], { timeout: 12000 });
-  }
 }
 
 function requireStringArg(args, key, label) {
@@ -1254,8 +1638,9 @@ function resolveRepoRoot(dir) {
   }
   const res = gitProbe(dir, ['rev-parse', '--show-toplevel'], { timeout: 8000 });
   if (!res.ok) {
-    const detail = cleanGitError(res.stderr || res.error || '');
-    throw new Error(`不是 Git 仓库：${dir}${detail ? `（${detail}）` : ''}`);
+    const detail = friendlyGitError(res.stderr || res.error || '');
+    const extra = detail && detail !== '该目录不是 Git 仓库。' ? `（${detail}）` : '';
+    throw new Error(`不是 Git 仓库：${dir}${extra}`);
   }
   const root = res.stdout.trim().split(/\r?\n/)[0].trim();
   if (!root) throw new Error(`无法解析仓库根目录：${dir}`);
@@ -1270,7 +1655,6 @@ function addRepoToConfig(cfg, repoRaw) {
 
 function resetSelection(cfg) {
   cfg.selectedFile = null;
-  cfg.selectedStaged = false;
   cfg.selectedCommit = null;
 }
 
@@ -1294,18 +1678,52 @@ const handlers = {
     const tab = args && typeof args.tab === 'string' ? args.tab : '';
     if (!PAGES.includes(tab)) throw new Error(`未知标签页：${tab || '(空)'}`);
     cfg.tab = tab;
+    cfg.showAdd = false;
+    cfg.confirmRemove = null;
     saveConfig(cfg);
     return { toast: null, state: null };
   },
 
   toggleAdd({ cfg }) {
     cfg.showAdd = !cfg.showAdd;
+    cfg.confirmRemove = null;
     saveConfig(cfg);
     return { toast: null, state: null };
   },
 
-  toggleClone({ cfg }) {
-    cfg.showClone = !cfg.showClone;
+  setAddMode({ cfg, args }) {
+    const mode = args && typeof args.mode === 'string' ? args.mode : '';
+    if (!ADD_MODES.includes(mode)) throw new Error(`未知添加方式：${mode || '(空)'}`);
+    cfg.addMode = mode;
+    saveConfig(cfg);
+    return { toast: null, state: null };
+  },
+
+  setPage({ cfg, args }) {
+    const section = args && typeof args.section === 'string' ? args.section : '';
+    const keyMap = { files: 'filePage', branches: 'branchPage', history: 'historyPage' };
+    const key = keyMap[section];
+    if (!key) throw new Error(`未知分页区域：${section || '(空)'}`);
+    const page = args && Number.isInteger(args.page) ? args.page : NaN;
+    if (!Number.isInteger(page) || page < 0) throw new Error('页码不合法');
+    cfg[key] = page;
+    cfg.confirmRemove = null;
+    saveConfig(cfg);
+    return { toast: null, state: null };
+  },
+
+  askRemove({ cfg, args }) {
+    const requested = requireStringArg(args, 'path', '仓库路径');
+    const repo = cfg.repos.find((r) => samePath(r, requested));
+    if (!repo) throw new Error(`仓库不在列表中：${requested}`);
+    cfg.confirmRemove = repo;
+    cfg.showAdd = false;
+    saveConfig(cfg);
+    return { toast: null, state: null };
+  },
+
+  cancelRemove({ cfg }) {
+    cfg.confirmRemove = null;
     saveConfig(cfg);
     return { toast: null, state: null };
   },
@@ -1316,12 +1734,15 @@ const handlers = {
     addRepoToConfig(cfg, root);
     resetSelection(cfg);
     cfg.showAdd = false;
-    cfg.showClone = false;
+    cfg.confirmRemove = null;
     cfg.tab = 'changes';
+    cfg.filePage = 0;
+    cfg.historyPage = 0;
+    cfg.branchPage = 0;
     saveConfig(cfg);
     return {
       toast: `已添加仓库：${path.basename(root) || root}`,
-      state: { repoPath: '', commitMessage: '' },
+      state: { repoPath: '', ...clearedCommitDraft() },
     };
   },
 
@@ -1342,12 +1763,15 @@ const handlers = {
     addRepoToConfig(cfg, root);
     resetSelection(cfg);
     cfg.showAdd = false;
-    cfg.showClone = false;
+    cfg.confirmRemove = null;
     cfg.tab = 'changes';
+    cfg.filePage = 0;
+    cfg.historyPage = 0;
+    cfg.branchPage = 0;
     saveConfig(cfg);
     return {
       toast: `已初始化仓库：${path.basename(root) || root}`,
-      state: { repoPath: '', commitMessage: '' },
+      state: { repoPath: '', ...clearedCommitDraft() },
     };
   },
 
@@ -1359,6 +1783,8 @@ const handlers = {
       throw new Error('克隆地址协议不受支持（支持 https / ssh / git / file 或本地路径）');
     }
     const target = normalizeRepoInput(stateText(state, 'clonePath'), '克隆目标目录');
+    let existed = false;
+    let emptyBefore = false;
     if (fs.existsSync(target)) {
       const stat = fs.statSync(target);
       if (!stat.isDirectory()) throw new Error(`克隆目标路径已存在且不是目录：${target}`);
@@ -1369,18 +1795,41 @@ const handlers = {
         throw new Error(`无法读取克隆目标目录 ${target}：${err.message}`);
       }
       if (items.length) throw new Error(`克隆目标目录必须为空：${target}`);
+      existed = true;
+      emptyBefore = true;
     }
-    git(path.dirname(target), ['clone', '--', url, target], { timeout: 22000 });
+    try {
+      git(path.dirname(target), ['clone', '--', url, target], { timeout: 25000 });
+    } catch (err) {
+      let cleaned = false;
+      try {
+        if (!existed && fs.existsSync(target)) {
+          fs.rmSync(target, { recursive: true, force: true });
+          cleaned = true;
+        } else if (existed && emptyBefore && fs.existsSync(target)) {
+          for (const name of fs.readdirSync(target)) {
+            fs.rmSync(path.join(target, name), { recursive: true, force: true });
+          }
+          cleaned = true;
+        }
+      } catch {
+        cleaned = false;
+      }
+      throw new Error(`${err.message}${cleaned ? '（已清理未完成的克隆目录，可重试）' : ''}`);
+    }
     const root = resolveRepoRoot(target);
     addRepoToConfig(cfg, root);
     resetSelection(cfg);
     cfg.showAdd = false;
-    cfg.showClone = false;
+    cfg.confirmRemove = null;
     cfg.tab = 'changes';
+    cfg.filePage = 0;
+    cfg.historyPage = 0;
+    cfg.branchPage = 0;
     saveConfig(cfg);
     return {
       toast: `已克隆仓库：${path.basename(root) || root}`,
-      state: { cloneUrl: '', clonePath: '', commitMessage: '' },
+      state: { cloneUrl: '', clonePath: '', ...clearedCommitDraft() },
     };
   },
 
@@ -1390,16 +1839,21 @@ const handlers = {
     if (!repo) throw new Error(`仓库不在列表中：${requested}`);
     cfg.active = repo;
     resetSelection(cfg);
+    cfg.showAdd = false;
     cfg.tab = 'changes';
+    cfg.confirmRemove = null;
+    cfg.filePage = 0;
+    cfg.historyPage = 0;
+    cfg.branchPage = 0;
     saveConfig(cfg);
-    return {
-      toast: `已切换到仓库：${path.basename(repo) || repo}`,
-      state: { commitMessage: '' },
-    };
+    return { toast: null, state: clearedCommitDraft() };
   },
 
   removeRepo({ cfg, args }) {
     const requested = requireStringArg(args, 'path', '仓库路径');
+    if (!cfg.confirmRemove || !samePath(cfg.confirmRemove, requested)) {
+      throw new Error('请先从仓库列表下方的「移除」发起确认');
+    }
     const idx = cfg.repos.findIndex((r) => samePath(r, requested));
     if (idx < 0) throw new Error(`仓库不在列表中：${requested}`);
     const [removed] = cfg.repos.splice(idx, 1);
@@ -1407,82 +1861,98 @@ const handlers = {
       cfg.active = cfg.repos.length ? cfg.repos[0] : null;
     }
     resetSelection(cfg);
+    cfg.confirmRemove = null;
+    cfg.filePage = 0;
+    cfg.historyPage = 0;
+    cfg.branchPage = 0;
+    clearExcluded(cfg, removed);
     saveConfig(cfg);
     return {
       toast: `已从列表移除 ${path.basename(removed) || removed}（未删除本地文件）`,
-      state: { commitMessage: '' },
+      state: clearedCommitDraft(),
     };
   },
 
   openFolder({ cfg }) {
     const repo = requireActive(cfg);
     openInFileManager(repo);
-    return { toast: '已在文件管理器中打开仓库目录', state: null };
+    return { toast: null, state: null };
   },
 
-  stage({ cfg, args }) {
+  /// 勾选只修改「本次提交是否包含该文件」的插件状态，不执行 git 命令（GitHub Desktop 模型）。
+  toggleInclude({ cfg, args }) {
     const repo = requireActive(cfg);
     const filePath = requireStringArg(args, 'path', '文件路径');
-    const st = getStatus(repo);
-    const entry = findEntry(unstagedEntries(st.entries), filePath);
-    if (!entry) throw new Error(`该文件没有未暂存的改动：${filePath}`);
-    git(repo, ['add', '-A', '--', entry.path], { timeout: 12000 });
-    return { toast: `已暂存 ${entry.path}`, state: null };
+    const entries = selectionEntries(repo);
+    const entry = findEntry(entries, filePath);
+    if (!entry) throw new Error(`该文件已不在变更列表中：${filePath}`);
+    if (entry.unmerged) throw new Error('冲突文件请在编辑器中解决后点击「标记已解决」');
+    const key = pathKey(repo);
+    const selectable = new Set(entries.filter((e) => !e.unmerged).map((e) => e.path));
+    const next = new Set((cfg.excluded[key] || []).filter((p) => selectable.has(p)));
+    if (next.has(filePath)) next.delete(filePath);
+    else next.add(filePath);
+    if (next.size) cfg.excluded[key] = [...next];
+    else delete cfg.excluded[key];
+    saveConfig(cfg);
+    return { toast: null, state: null };
   },
 
-  unstage({ cfg, args }) {
+  includeAll({ cfg }) {
     const repo = requireActive(cfg);
-    const filePath = requireStringArg(args, 'path', '文件路径');
-    const st = getStatus(repo);
-    const entry = findEntry(stagedEntries(st.entries), filePath);
-    if (!entry) throw new Error(`该文件没有已暂存的改动：${filePath}`);
-    unstageEntry(repo, entry, hasHead(repo));
-    return { toast: `已取消暂存 ${entry.path}`, state: null };
+    const entries = selectionEntries(repo);
+    if (!entries.some((e) => !e.unmerged)) {
+      throw new Error('没有可勾选的文件（冲突文件需先解决）');
+    }
+    const key = pathKey(repo);
+    if (cfg.excluded[key]) {
+      delete cfg.excluded[key];
+      saveConfig(cfg);
+    }
+    return { toast: null, state: null };
   },
 
-  toggleStage({ cfg, args }) {
+  excludeAll({ cfg }) {
+    const repo = requireActive(cfg);
+    const entries = selectionEntries(repo);
+    const selectable = entries.filter((e) => !e.unmerged);
+    if (!selectable.length) {
+      throw new Error('没有可取消勾选的普通改动（冲突文件需先解决）');
+    }
+    const key = pathKey(repo);
+    cfg.excluded[key] = selectable.map((e) => e.path);
+    saveConfig(cfg);
+    return { toast: null, state: null };
+  },
+
+  markResolved({ cfg, args }) {
     const repo = requireActive(cfg);
     const filePath = requireStringArg(args, 'path', '文件路径');
     const st = getStatus(repo);
     const entry = findEntry(st.entries, filePath);
     if (!entry) throw new Error(`该文件已不在变更列表中：${filePath}`);
-    const hasStaged = !entry.untracked && !entry.unmerged && entry.staged !== '.';
-    if (hasStaged) {
-      unstageEntry(repo, entry, hasHead(repo));
-      return { toast: `已取消暂存 ${entry.path}`, state: null };
-    }
+    if (!entry.unmerged) throw new Error('该文件当前不是冲突状态');
     git(repo, ['add', '-A', '--', entry.path], { timeout: 12000 });
-    return { toast: `已暂存 ${entry.path}`, state: null };
-  },
-
-  stageAll({ cfg }) {
-    const repo = requireActive(cfg);
-    const st = getStatus(repo);
-    const unstaged = unstagedEntries(st.entries);
-    if (!unstaged.length) return { toast: '没有需要暂存的改动', state: null };
-    git(repo, ['add', '-A'], { timeout: 15000 });
-    return { toast: `已暂存 ${unstaged.length} 个文件`, state: null };
-  },
-
-  unstageAll({ cfg }) {
-    const repo = requireActive(cfg);
-    const st = getStatus(repo);
-    const staged = stagedEntries(st.entries);
-    if (!staged.length) return { toast: '没有已暂存的改动', state: null };
-    const withHead = hasHead(repo);
-    for (const entry of staged) {
-      unstageEntry(repo, entry, withHead);
+    // 解决冲突后默认包含在本次提交中。
+    const key = pathKey(repo);
+    if (Array.isArray(cfg.excluded[key])) {
+      const next = cfg.excluded[key].filter((p) => p !== entry.path);
+      if (next.length) cfg.excluded[key] = next;
+      else delete cfg.excluded[key];
     }
-    return { toast: `已取消暂存 ${staged.length} 个文件`, state: null };
+    cfg.showAdd = false;
+    cfg.confirmRemove = null;
+    saveConfig(cfg);
+    return { toast: null, state: null };
   },
 
   viewDiff({ cfg, args }) {
     requireActive(cfg);
     const filePath = requireStringArg(args, 'path', '文件路径');
-    const staged = args.staged === true;
     cfg.selectedFile = filePath;
-    cfg.selectedStaged = staged;
     cfg.selectedCommit = null;
+    cfg.showAdd = false;
+    cfg.confirmRemove = null;
     saveConfig(cfg);
     return { toast: null, state: null };
   },
@@ -1498,15 +1968,45 @@ const handlers = {
     if (!message) throw new Error('请输入提交摘要');
     if (message.length > 5000) throw new Error('提交信息过长（最多 5000 字符）');
     const st = getStatus(repo);
-    const staged = stagedEntries(st.entries);
-    if (!staged.length) throw new Error('没有已暂存的改动，请先暂存要提交的文件');
-    git(repo, ['commit', '-m', message], { timeout: 25000 });
+    const conflicts = st.entries.filter((e) => e.unmerged).length;
+    if (conflicts > 0) {
+      throw new Error(`还有 ${conflicts} 个冲突文件未解决：请先解决并点击「标记已解决」后再提交`);
+    }
+    const key = pathKey(repo);
+    const currentPaths = new Set(st.entries.map((e) => e.path));
+    const excluded = new Set(
+      (Array.isArray(cfg.excluded[key]) ? cfg.excluded[key] : []).filter((p) => currentPaths.has(p)),
+    );
+    const included = st.entries.filter((e) => !excluded.has(e.path));
+    if (!included.length) {
+      throw new Error(st.entries.length ? '没有勾选要提交的文件' : '没有可提交的改动');
+    }
+    // GitHub Desktop 模型：提交时清空 index，按本次勾选文件重建 index 后提交；
+    // 未勾选的文件不会被提交，其工作区改动保持不变。
+    git(repo, ['reset', '--', '.'], { timeout: 12000 });
+    const oldRenamed = included.filter((e) => e.origPath).map((e) => e.origPath);
+    for (let i = 0; i < oldRenamed.length; i += 100) {
+      git(repo, ['update-index', '--force-remove', '--', ...oldRenamed.slice(i, i + 100)], { timeout: 12000 });
+    }
+    const paths = included.map((e) => e.path);
+    for (let i = 0; i < paths.length; i += 100) {
+      git(repo, ['add', '-A', '--', ...paths.slice(i, i + 100)], { timeout: 25000 });
+    }
+    const check = gitProbe(repo, ['diff', '--cached', '--name-only', '-z'], { timeout: 12000 });
+    if (!check.ok) throw new Error(`检查暂存区失败：${cleanGitError(check.stderr || check.error || '')}`);
+    if (!check.stdout.replace(/\0/g, '').trim()) {
+      throw new Error('勾选的文件没有可提交的改动');
+    }
+    git(repo, ['commit', '-m', message], { timeout: 20000 });
+    delete cfg.excluded[key];
     resetSelection(cfg);
+    cfg.showAdd = false;
+    cfg.confirmRemove = null;
     saveConfig(cfg);
     const firstLine = clip(message.split(/\r?\n/)[0], 60);
     return {
       toast: `已提交：${firstLine}`,
-      state: { commitSummary: '', commitDescription: '', commitMessage: '' },
+      state: clearedCommitDraft(),
     };
   },
 
@@ -1518,8 +2018,13 @@ const handlers = {
     if (!info.branches.some((b) => b.name === branch)) throw new Error(`本地没有分支：${branch}`);
     git(repo, ['switch', branch], { timeout: 15000 });
     resetSelection(cfg);
+    clearExcluded(cfg, repo);
+    cfg.showAdd = false;
+    cfg.confirmRemove = null;
+    cfg.filePage = 0;
+    cfg.historyPage = 0;
     saveConfig(cfg);
-    return { toast: `已切换到分支 ${branch}`, state: { commitMessage: '' } };
+    return { toast: null, state: clearedCommitDraft() };
   },
 
   createBranch({ cfg, state }) {
@@ -1531,10 +2036,15 @@ const handlers = {
     if (!check.ok) throw new Error(`分支名不合法：${branch}`);
     git(repo, ['switch', '-c', branch], { timeout: 15000 });
     resetSelection(cfg);
+    clearExcluded(cfg, repo);
+    cfg.showAdd = false;
+    cfg.confirmRemove = null;
+    cfg.filePage = 0;
+    cfg.historyPage = 0;
     saveConfig(cfg);
     return {
-      toast: `已创建并切换到分支 ${branch}`,
-      state: { newBranch: '', commitMessage: '' },
+      toast: null,
+      state: { newBranch: '', ...clearedCommitDraft() },
     };
   },
 
@@ -1550,14 +2060,15 @@ const handlers = {
     if (!info.commits.some((c) => c.hash === hash)) throw new Error(`最近提交中找不到 ${hash}`);
     cfg.selectedCommit = hash;
     cfg.selectedFile = null;
-    cfg.selectedStaged = false;
+    cfg.showAdd = false;
+    cfg.confirmRemove = null;
     saveConfig(cfg);
     return { toast: null, state: null };
   },
 
   fetch({ cfg }) {
     const repo = requireActive(cfg);
-    git(repo, ['fetch', '--prune'], { timeout: 24000 });
+    git(repo, ['fetch', '--prune'], { timeout: 25000 });
     return { toast: '已获取远程更新', state: null };
   },
 
@@ -1565,10 +2076,9 @@ const handlers = {
     const repo = requireActive(cfg);
     const st = getStatus(repo);
     if (!st.branch.upstream) throw new Error('当前分支还没有设置上游分支，无法拉取');
-    const res = gitProbe(repo, ['pull', '--ff-only'], { timeout: 24000 });
+    const res = gitProbe(repo, ['pull', '--ff-only'], { timeout: 25000 });
     if (!res.ok) {
-      const detail = cleanGitError(res.stderr || res.error || '');
-      throw new Error(`拉取失败：${detail}${/fast-forward/i.test(detail) ? '（本地分支与远程已分叉，请先手动合并或变基）' : ''}`);
+      throw new Error(friendlyGitError(res.stderr || res.error || '拉取失败'));
     }
     return { toast: `已拉取 ${st.branch.upstream}`, state: null };
   },
@@ -1580,13 +2090,13 @@ const handlers = {
     if (st.branch.detached || !st.branch.head) throw new Error('当前处于分离 HEAD 状态，请先切换到分支再推送');
     const branch = st.branch.head;
     if (st.branch.upstream) {
-      git(repo, ['push'], { timeout: 24000 });
+      git(repo, ['push'], { timeout: 25000 });
       return { toast: `已推送 ${branch} 到 ${st.branch.upstream}`, state: null };
     }
     const remotes = getRemotes(repo);
     if (!remotes.length) throw new Error('当前仓库没有配置远程仓库（remote）');
     const remote = remotes.includes('origin') ? 'origin' : remotes[0];
-    git(repo, ['push', '-u', remote, branch], { timeout: 24000 });
+    git(repo, ['push', '-u', remote, branch], { timeout: 25000 });
     return { toast: `已推送并设置上游 ${remote}/${branch}`, state: null };
   },
 };
@@ -1596,13 +2106,23 @@ const handlers = {
 // 纯界面操作只读缓存，不再重新跑 git 命令；修改仓库状态的动作则实时刷新。
 const UI_ONLY_ACTIONS = new Set([
   'toggleAdd',
-  'toggleClone',
+  'setAddMode',
+  'setPage',
   'setTab',
   'selectRepo',
+  'askRemove',
+  'cancelRemove',
   'removeRepo',
   'viewDiff',
   'selectCommit',
   'openFolder',
+]);
+// 只切换「本次提交包含哪些文件」或当前查看的文件：复用缓存的 status / diff，不执行 git。
+const CACHED_SUMMARY_ACTIONS = new Set([
+  'toggleInclude',
+  'includeAll',
+  'excludeAll',
+  'viewDiff',
 ]);
 const DETAILS_ACTIONS = new Set([
   'addRepo',
@@ -1612,10 +2132,14 @@ const DETAILS_ACTIONS = new Set([
   'switchBranch',
   'createBranch',
   'pull',
+  'push',
   'refresh',
 ]);
 
 function actionRenderOptions(action) {
+  if (CACHED_SUMMARY_ACTIONS.has(action)) {
+    return { fresh: false, detailsFresh: false, useCachedSummary: true };
+  }
   if (UI_ONLY_ACTIONS.has(action)) return { fresh: false, detailsFresh: false };
   return { fresh: true, detailsFresh: DETAILS_ACTIONS.has(action) };
 }
@@ -1650,7 +2174,7 @@ async function main() {
         throw new Error(`未知页面：${request.pageId || '(空)'}`);
       }
       if (request.method === 'render') {
-        const page = renderPage(loadConfig(), { fresh: true, detailsFresh: true });
+        const page = renderPage(loadConfig(), { fresh: true, detailsFresh: true, state: requestState });
         respond({ ok: true, ui: page.ui, topbar: page.topbar });
       } else {
         const action = typeof request.action === 'string' ? request.action : '';
@@ -1662,7 +2186,18 @@ async function main() {
           args: request.args && typeof request.args === 'object' ? request.args : {},
           state: requestState,
         });
-        const page = renderPage(loadConfig(), actionRenderOptions(action));
+        const nextState = {
+          ...requestState,
+          ...(result && result.state && typeof result.state === 'object' ? result.state : {}),
+        };
+        const renderOptions = {
+          ...actionRenderOptions(action),
+          ...(result && result.renderOptions && typeof result.renderOptions === 'object'
+            ? result.renderOptions
+            : {}),
+          state: nextState,
+        };
+        const page = renderPage(cfg, renderOptions);
         const response = { ok: true, ui: page.ui, topbar: page.topbar };
         if (result && result.toast) response.toast = result.toast;
         if (result && result.state && Object.keys(result.state).length) response.state = result.state;

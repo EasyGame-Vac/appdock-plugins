@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-22T06:30:00Z",
+  "generatedAt": "2026-12-22T12:45:00Z",
   "plugins": [
     {
       "id": "demo.plugin",
@@ -19,8 +19,8 @@
     {
       "id": "git.projects",
       "name": "Git 项目",
-      "version": "1.4.1",
-      "description": "类似 GitHub Desktop 的本地 Git 项目管理界面：多仓库切换、添加/初始化/克隆、暂存提交、分支管理与拉取推送",
+      "version": "1.9.0",
+      "description": "轻量本地 Git 工作台：多仓库切换、添加/初始化/克隆、勾选要提交的文件并提交（提交时统一更新暂存区）、分支管理、获取/拉取/推送、差异与提交历史；不替代完整 Git 客户端（不含合并/变基/冲突编辑器/远程配置）",
       "author": "AppDock",
       "repo": "EasyGame-Vac/appdock-plugins",
       "ref": "main",

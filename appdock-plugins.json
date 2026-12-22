@@ -9,7 +9,7 @@
     {
       "path": "plugins/git",
       "name": "Git 项目",
-      "description": "本地 Git 仓库管理界面：提交、分支、拉取/推送与历史"
+      "description": "轻量本地 Git 工作台：多仓库切换、提交、分支、拉取/推送、差异与提交历史"
     }
   ]
 }
