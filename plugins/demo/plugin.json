@@ -1,0 +1,22 @@
+{
+  "id": "demo.plugin",
+  "name": "演示插件",
+  "version": "1.0.0",
+  "description": "AppDock 插件协议演示：声明式 UI、按钮动作、活动中心消息与流式任务",
+  "author": "AppDock",
+  "apiVersion": 1,
+  "entry": ["node", "main.mjs"],
+  "widgets": [
+    {
+      "id": "counter",
+      "title": "演示计数器",
+      "description": "展示声明式 UI 与按钮动作的最小插件",
+      "icon": "sparkle",
+      "minW": 2,
+      "minH": 2,
+      "defaultW": 3,
+      "defaultH": 2,
+      "refreshSecs": 0
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AppDock Plugin Index",
+  "type": "object",
+  "required": ["schemaVersion", "plugins"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "generatedAt": { "type": "string" },
+    "plugins": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "repo"],
+        "properties": {
+          "id": { "type": "string", "maxLength": 64 },
+          "name": { "type": "string" },
+          "version": { "type": "string" },
+          "description": { "type": "string" },
+          "author": { "type": "string" },
+          "repo": { "type": "string" },
+          "ref": { "type": "string" },
+          "subdir": { "type": "string" },
+          "icon": { "type": "string" },
+          "apiVersion": { "type": "integer", "minimum": 1 },
+          "minAppVersion": { "type": "string" },
+          "tags": {
+            "type": "array",
+            "maxItems": 8,
+            "items": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

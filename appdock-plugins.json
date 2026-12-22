@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "plugins": [
+    {
+      "path": "plugins/demo",
+      "name": "演示插件",
+      "description": "演示声明式 UI、消息上报与流式导出任务"
+    },
+    {
+      "path": "plugins/git",
+      "name": "Git 项目",
+      "description": "本地 Git 仓库管理界面：提交、分支、拉取/推送与历史"
+    }
+  ]
+}
