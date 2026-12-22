@@ -1186,18 +1186,14 @@ function renderPage(cfg, options = {}) {
     const latest = info?.ok ? info.commits?.[0] : null;
     if (latest) cachedCommitDiff(ctx, ctx.activePath, latest.hash);
   }
-  const header = row([
-    icon('code', 18, 'accent'),
-    txt('Git 项目', { size: 'title' }),
-    txt('', { grow: true }),
+  const topbar = row([
     ...repoActionButtons(ctx),
     btn('page-refresh-btn', '刷新', 'refresh', {}, { icon: 'refresh', tone: 'muted' }),
   ], { gap: 8, align: 'center' });
-  return col(12, [
-    header,
-    divider(),
+  const ui = col(12, [
     row([leftPane(ctx), rightPane(ctx)], { gap: 20, grow: true, align: 'stretch' }),
   ], { grow: true });
+  return { ui, topbar };
 }
 
 /* ---------------- Git 操作 ---------------- */
@@ -1654,7 +1650,8 @@ async function main() {
         throw new Error(`未知页面：${request.pageId || '(空)'}`);
       }
       if (request.method === 'render') {
-        respond({ ok: true, ui: renderPage(loadConfig(), { fresh: true, detailsFresh: true }) });
+        const page = renderPage(loadConfig(), { fresh: true, detailsFresh: true });
+        respond({ ok: true, ui: page.ui, topbar: page.topbar });
       } else {
         const action = typeof request.action === 'string' ? request.action : '';
         const handler = handlers[action];
@@ -1665,8 +1662,8 @@ async function main() {
           args: request.args && typeof request.args === 'object' ? request.args : {},
           state: requestState,
         });
-        const ui = renderPage(loadConfig(), actionRenderOptions(action));
-        const response = { ok: true, ui };
+        const page = renderPage(loadConfig(), actionRenderOptions(action));
+        const response = { ok: true, ui: page.ui, topbar: page.topbar };
         if (result && result.toast) response.toast = result.toast;
         if (result && result.state && Object.keys(result.state).length) response.state = result.state;
         respond(response);

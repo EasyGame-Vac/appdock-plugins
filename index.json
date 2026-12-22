@@ -19,7 +19,7 @@
     {
       "id": "git.projects",
       "name": "Git 项目",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "description": "类似 GitHub Desktop 的本地 Git 项目管理界面：多仓库切换、添加/初始化/克隆、暂存提交、分支管理与拉取推送",
       "author": "AppDock",
       "repo": "EasyGame-Vac/appdock-plugins",

@@ -1,7 +1,7 @@
 {
   "id": "git.projects",
   "name": "Git 项目",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "类似 GitHub Desktop 的本地 Git 项目管理界面：多仓库切换、添加/初始化/克隆仓库、暂存与提交、分支管理、获取/拉取/推送、差异与提交历史",
   "author": "AppDock",
   "apiVersion": 1,
@@ -9,7 +9,7 @@
   "pages": [
     {
       "id": "git",
-      "title": "Git",
+      "title": "Git 项目",
       "description": "Git 项目管理：工作台、仓库管理与历史分支",
       "icon": "code",
       "refreshSecs": 15,
