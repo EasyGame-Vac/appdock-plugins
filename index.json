@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-22T12:45:00Z",
+  "generatedAt": "2026-12-23T03:24:47Z",
   "plugins": [
     {
       "id": "demo.plugin",
@@ -29,6 +29,20 @@
       "apiVersion": 1,
       "minAppVersion": "0.1.0",
       "tags": ["Git", "开发", "工具"]
+    },
+    {
+      "id": "notes.notes",
+      "name": "笔记",
+      "version": "1.0.0",
+      "description": "多行随手记：按桌面小组件实例独立保存到本机插件数据目录，停止输入后防抖自动保存",
+      "author": "AppDock",
+      "repo": "EasyGame-Vac/appdock-plugins",
+      "ref": "main",
+      "subdir": "plugins/notes",
+      "icon": "note",
+      "apiVersion": 1,
+      "minAppVersion": "0.2.0",
+      "tags": ["笔记", "工具"]
     }
   ]
 }

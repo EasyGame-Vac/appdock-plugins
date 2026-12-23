@@ -1,0 +1,22 @@
+{
+  "id": "notes.notes",
+  "name": "笔记",
+  "version": "1.0.0",
+  "description": "多行随手记：按桌面小组件实例独立保存到插件数据目录，停止输入后自动保存",
+  "author": "AppDock",
+  "apiVersion": 1,
+  "entry": ["node", "main.mjs"],
+  "widgets": [
+    {
+      "id": "notes",
+      "title": "笔记",
+      "description": "多行随手记，每个实例独立保存到本机，输入停止后自动保存",
+      "icon": "note",
+      "minW": 2,
+      "minH": 2,
+      "defaultW": 3,
+      "defaultH": 2,
+      "refreshSecs": 0
+    }
+  ]
+}

@@ -10,6 +10,11 @@
       "path": "plugins/git",
       "name": "Git 项目",
       "description": "轻量本地 Git 工作台：多仓库切换、提交、分支、拉取/推送、差异与提交历史"
+    },
+    {
+      "path": "plugins/notes",
+      "name": "笔记",
+      "description": "多行随手记：按实例独立保存，输入停止后自动保存"
     }
   ]
 }
