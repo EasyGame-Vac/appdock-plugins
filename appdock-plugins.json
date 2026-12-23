@@ -15,6 +15,11 @@
       "path": "plugins/notes",
       "name": "笔记",
       "description": "多行随手记：按实例独立保存，输入停止后自动保存"
+    },
+    {
+      "path": "plugins/theme-aurora",
+      "name": "极光主题",
+      "description": "冷调青绿与靛蓝自定义配色主题，含深色 / 浅色两套调色板"
     }
   ]
 }

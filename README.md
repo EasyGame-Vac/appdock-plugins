@@ -24,7 +24,16 @@ AppDock 官方插件目录与自营多插件仓库。
 }
 ```
 
-每个 `path` 下有自己的 `plugin.json`，可以是控制台小组件（`widgets`）或顶级页面（`pages`），但单个插件只能二选一。兼容旧单插件仓库（根目录直接 `plugin.json`）。
+每个 `path` 下有自己的 `plugin.json`，可以是控制台小组件（`widgets`）、顶级页面（`pages`）或自定义配色主题（`themes`）。单个插件仍然只能在 `widgets` 与 `pages` 中二选一；`themes` 可以与它们共存，也可以单独构成纯主题包（不需要 `entry`）。兼容旧单插件仓库（根目录直接 `plugin.json`）。
+
+## 主题插件
+
+`plugin.json` 可以声明 `themes` 数组，为 AppDock 提供自定义配色主题；纯主题包不需要 `entry`、`widgets` 或 `pages`。完整示例见 `plugins/theme-aurora/plugin.json`。
+
+- 每套主题字段：`id`、`name`、可选 `description`、`dark`、`light`。
+- `dark` / `light` 必须各自包含全部 24 个调色板字段：`bg`、`topbar`、`sidebar`、`drawerBg`、`drawerBgDeep`、`modalBg`、`modalBgDeep`、`toastBg`、`text`、`text2`、`muted`、`ink`、`accent`、`accent2`、`warn`、`warnSoft`、`ok`、`okSoft`、`danger`、`dangerSoft`、`overlayRgb`、`overlayGain`、`scrim`、`scrimGain`。
+- 颜色字段为 `#RRGGBB`；`overlayGain` / `scrimGain` 为 `0..=2` 的数字。
+- 单个插件最多声明 16 套主题；主题 `id` 在插件内唯一。
 
 ## 让 GitHub 探索发现你的插件
 

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-23T03:24:47Z",
+  "generatedAt": "2026-12-23T04:36:45Z",
   "plugins": [
     {
       "id": "demo.plugin",
@@ -43,6 +43,20 @@
       "apiVersion": 1,
       "minAppVersion": "0.2.0",
       "tags": ["笔记", "工具"]
+    },
+    {
+      "id": "theme.aurora",
+      "name": "极光主题",
+      "version": "1.0.0",
+      "description": "自定义配色主题：冷调青绿与靛蓝，含深色 / 浅色两套调色板；纯数据主题包，不启动外部进程",
+      "author": "AppDock",
+      "repo": "EasyGame-Vac/appdock-plugins",
+      "ref": "main",
+      "subdir": "plugins/theme-aurora",
+      "icon": "design",
+      "apiVersion": 1,
+      "minAppVersion": "0.2.0",
+      "tags": ["主题", "配色"]
     }
   ]
 }

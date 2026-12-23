@@ -36,6 +36,65 @@ function validRelativePath(p) {
   return p.split('/').every((part) => part.length > 0 && part !== '.' && part !== '..' && !part.includes(':'));
 }
 
+const PALETTE_COLOR_FIELDS = [
+  'bg', 'topbar', 'sidebar', 'drawerBg', 'drawerBgDeep', 'modalBg', 'modalBgDeep', 'toastBg',
+  'text', 'text2', 'muted', 'ink', 'accent', 'accent2', 'warn', 'warnSoft', 'ok', 'okSoft',
+  'danger', 'dangerSoft', 'overlayRgb', 'scrim',
+];
+const PALETTE_GAIN_FIELDS = ['overlayGain', 'scrimGain'];
+const PALETTE_FIELDS = new Set([...PALETTE_COLOR_FIELDS, ...PALETTE_GAIN_FIELDS]);
+
+function validatePalette(palette, where) {
+  if (!palette || typeof palette !== 'object' || Array.isArray(palette)) {
+    fail(`${where}: 必须是对象`);
+    return;
+  }
+  for (const key of Object.keys(palette)) {
+    if (!PALETTE_FIELDS.has(key)) fail(`${where}: 包含未知字段 ${key}`);
+  }
+  for (const key of PALETTE_COLOR_FIELDS) {
+    const v = palette[key];
+    if (typeof v !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(v.trim())) {
+      fail(`${where}.${key}: 必须是 #RRGGBB 颜色`);
+    }
+  }
+  for (const key of PALETTE_GAIN_FIELDS) {
+    const v = palette[key];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 2) {
+      fail(`${where}.${key}: 必须是 0..=2 的数字`);
+    }
+  }
+}
+
+function validateThemes(themes, where) {
+  if (!Array.isArray(themes)) {
+    fail(`${where}: themes 必须是数组`);
+    return;
+  }
+  if (themes.length > 16) fail(`${where}: 最多声明 16 套主题`);
+  const seenIds = new Set();
+  for (const [i, theme] of themes.entries()) {
+    const label = `${where} 第 ${i + 1} 套主题`;
+    if (!theme || typeof theme !== 'object' || Array.isArray(theme)) {
+      fail(`${label}: 必须是对象`);
+      continue;
+    }
+    if (!validId(theme.id)) fail(`${label}: id 不合法`);
+    else if (seenIds.has(theme.id)) fail(`${label}: 主题 id 重复 ${theme.id}`);
+    else seenIds.add(theme.id);
+    if (typeof theme.name !== 'string' || !theme.name.trim()) fail(`${label}: 缺少 name`);
+    else if ([...theme.name.trim()].length > 48) fail(`${label}: name 超过 48 字符`);
+    if (theme.description !== undefined && theme.description !== null) {
+      if (typeof theme.description !== 'string') fail(`${label}: description 必须是字符串`);
+      else if ([...theme.description.trim()].length > 240) fail(`${label}: description 超过 240 字符`);
+    }
+    if (theme.dark === undefined) fail(`${label}: 缺少 dark 调色板`);
+    else validatePalette(theme.dark, `${label}.dark`);
+    if (theme.light === undefined) fail(`${label}: 缺少 light 调色板`);
+    else validatePalette(theme.light, `${label}.light`);
+  }
+}
+
 // 1. 多插件仓库集合清单 + 子插件 plugin.json
 const collection = readJson('appdock-plugins.json');
 const ownPlugins = new Map();
@@ -61,14 +120,36 @@ if (collection) {
       if (!manifest) continue;
       if (!validId(manifest.id)) fail(`${rel}/plugin.json: id 不合法`);
       if (String(manifest.id).startsWith('core.')) fail(`${rel}/plugin.json: id 不能使用 core. 前缀`);
+      if (ownPlugins.has(manifest.id)) fail(`${rel}/plugin.json: id 重复 ${manifest.id}`);
       if (manifest.apiVersion !== 1) fail(`${rel}/plugin.json: apiVersion 必须为 1`);
-      if (!Array.isArray(manifest.entry) || manifest.entry.length === 0) {
-        fail(`${rel}/plugin.json: entry 必须是非空数组`);
+      for (const section of ['widgets', 'pages']) {
+        if (
+          manifest[section] !== undefined
+          && manifest[section] !== null
+          && !Array.isArray(manifest[section])
+        ) {
+          fail(`${rel}/plugin.json: ${section} 必须是数组`);
+        }
       }
       const hasWidgets = Array.isArray(manifest.widgets) && manifest.widgets.length > 0;
       const hasPages = Array.isArray(manifest.pages) && manifest.pages.length > 0;
-      if (hasWidgets === hasPages) {
-        fail(`${rel}/plugin.json: 必须且只能声明 widgets 或 pages 之一`);
+      const hasThemes = Array.isArray(manifest.themes) && manifest.themes.length > 0;
+      if (hasWidgets && hasPages) {
+        fail(`${rel}/plugin.json: 只能二选一声明 widgets 或 pages，不能同时声明`);
+      }
+      if (!hasWidgets && !hasPages && !hasThemes) {
+        fail(`${rel}/plugin.json: 至少需要声明 widgets、pages 或 themes 之一`);
+      }
+      if (manifest.entry !== undefined) {
+        const entryOk = Array.isArray(manifest.entry)
+          && manifest.entry.every((item) => typeof item === 'string' && item.trim().length > 0);
+        if (!entryOk) fail(`${rel}/plugin.json: entry 必须是非空字符串数组`);
+      }
+      if ((hasWidgets || hasPages) && (!Array.isArray(manifest.entry) || manifest.entry.length === 0)) {
+        fail(`${rel}/plugin.json: 声明 widgets / pages 时必须提供非空 entry`);
+      }
+      if (manifest.themes !== undefined && manifest.themes !== null) {
+        validateThemes(manifest.themes, `${rel}/plugin.json`);
       }
       for (const section of ['widgets', 'pages']) {
         for (const item2 of manifest[section] || []) {
