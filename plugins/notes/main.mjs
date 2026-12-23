@@ -58,6 +58,10 @@ function notePath(instanceId, noteId) {
   return path.join(notebookDir(instanceId), `${noteId}.txt`);
 }
 
+function singlePath(instanceId) {
+  return path.join(dataDir(), 'single', `${safeInstance(instanceId)}.txt`);
+}
+
 function inputKey(noteId) {
   return `text-${noteId}`;
 }
@@ -206,8 +210,7 @@ function writeNote(instanceId, noteId, text) {
   writeTextFile(notePath(instanceId, noteId), text, '保存笔记失败');
 }
 
-function createNoteFile(instanceId, text = '') {
-  if (Array.from(text).length > NOTE_MAX_CHARS) {
+function createNoteFile(instanceId, text = '') {  if (Array.from(text).length > NOTE_MAX_CHARS) {
     throw new Error(`笔记过长（最多 ${NOTE_MAX_CHARS} 字符）`);
   }
   const dir = notebookDir(instanceId);
@@ -229,6 +232,41 @@ function createNoteFile(instanceId, text = '') {
     }
   }
   throw new Error('创建笔记失败：无法生成唯一笔记 ID');
+}
+
+function readSingleText(instanceId) {
+  const text = readTextFile(singlePath(instanceId), '读取笔记失败');
+  return text === null ? '' : text;
+}
+
+function writeSingleText(instanceId, text) {
+  if (Array.from(text).length > NOTE_MAX_CHARS) {
+    throw new Error(`笔记过长（最多 ${NOTE_MAX_CHARS} 字符）`);
+  }
+  writeTextFile(singlePath(instanceId), text, '保存笔记失败');
+}
+
+function renderSingle(instanceId) {
+  const text = readSingleText(instanceId);
+  return {
+    type: 'col',
+    gap: 6,
+    grow: true,
+    children: [
+      {
+        type: 'input',
+        key: 'text',
+        value: text,
+        placeholder: '写一条信息… 输入停止后自动保存',
+        label: '笔记内容',
+        multiline: true,
+        changeAction: 'saveSingle',
+        changeArgs: {},
+        changeDelayMs: 600,
+        grow: true,
+      },
+    ],
+  };
 }
 
 /// 确保实例笔记本存在且顺序文件已持久化；旧单笔记只在笔记本为空时导入一次。
@@ -493,7 +531,11 @@ function renderUi(instanceId) {
 
 function handleRender(request) {
   const instanceId = request.instanceId || 'default';
+  const widgetId = String(request.widgetId || 'notes');
   try {
+    if (widgetId === 'single') {
+      return { ok: true, ui: renderSingle(instanceId) };
+    }
     ensureNotebook(instanceId);
     // 应用重新渲染（启动/重载）时回到正常列表，不恢复上次确认弹窗。
     setView(instanceId, 'list');
@@ -505,6 +547,7 @@ function handleRender(request) {
 
 function handleAction(request) {
   const instanceId = request.instanceId || 'default';
+  const widgetId = String(request.widgetId || 'notes');
   const action = request.action || '';
   const args = request.args && typeof request.args === 'object' && !Array.isArray(request.args)
     ? request.args
@@ -513,6 +556,17 @@ function handleAction(request) {
     ? request.state
     : {};
   try {
+    if (widgetId === 'single') {
+      if (action !== 'saveSingle') {
+        return { ok: false, error: `未知 action：${action || '(空)'}` };
+      }
+      const text = Object.prototype.hasOwnProperty.call(state, 'text') && typeof state.text === 'string'
+        ? state.text
+        : null;
+      if (text === null) throw new Error('缺少笔记内容');
+      writeSingleText(instanceId, text);
+      return { ok: true, ui: renderSingle(instanceId) };
+    }
     ensureNotebook(instanceId);
     switch (action) {
       case 'save': {
