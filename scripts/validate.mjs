@@ -35,6 +35,81 @@ function validRelativePath(p) {
   if (typeof p !== 'string' || p.length === 0 || p.startsWith('/') || p.startsWith('\\')) return false;
   return p.split('/').every((part) => part.length > 0 && part !== '.' && part !== '..' && !part.includes(':'));
 }
+function validLocaleTag(tag) {
+  return typeof tag === 'string' && tag.trim().length > 0 && tag.trim().length <= 35
+    && /^[A-Za-z]{2,3}([-_][A-Za-z0-9]{1,8})*$/.test(tag.trim());
+}
+function normalizeLocale(tag) {
+  return String(tag || '').trim().replace(/_/g, '-').toLowerCase();
+}
+function placeholders(text) {
+  return [...String(text).matchAll(/\{[^{}]*\}/g)].map((m) => m[0]).sort();
+}
+function validateLocalePacks(manifest, rel) {
+  if (manifest.locales === undefined || manifest.locales === null) return [];
+  if (!Array.isArray(manifest.locales)) {
+    fail(`${rel}/plugin.json: locales 必须是语言标签字符串数组`);
+    return [];
+  }
+  if (manifest.locales.length > 16) fail(`${rel}/plugin.json: locales 最多声明 16 种语言`);
+  const declared = [];
+  const seen = new Set();
+  for (const [i, tag] of manifest.locales.entries()) {
+    const label = `${rel}/plugin.json: locales[${i}]`;
+    if (!validLocaleTag(tag)) {
+      fail(`${label} 不是有效语言标签：${JSON.stringify(tag)}`);
+      continue;
+    }
+    const norm = normalizeLocale(tag);
+    if (seen.has(norm)) fail(`${label} 语言标签重复：${tag}`);
+    else {
+      seen.add(norm);
+      declared.push(norm);
+    }
+  }
+  if (declared.length === 0) return declared;
+  const localeDir = path.join(root, rel, 'locales');
+  let files;
+  try {
+    files = fs.readdirSync(localeDir).filter((name) => name.endsWith('.json'));
+  } catch (e) {
+    fail(`${rel}: 声明了 locales 但无法读取 locales 目录：${e.message}`);
+    return declared;
+  }
+  const found = new Map();
+  for (const file of files) {
+    const relPath = `${rel}/locales/${file}`;
+    const pack = readJson(relPath);
+    if (!pack) continue;
+    if (pack._template === true) {
+      fail(`${relPath}: 仍是未启用的模板文件（_template: true）`);
+      continue;
+    }
+    if (!validLocaleTag(pack.locale)) fail(`${relPath}: locale 字段不是有效语言标签`);
+    if (typeof pack.name !== 'string' || !pack.name.trim()) fail(`${relPath}: 缺少 name`);
+    if (!pack.messages || typeof pack.messages !== 'object' || Array.isArray(pack.messages)) {
+      fail(`${relPath}: messages 必须是对象`);
+      continue;
+    }
+    let count = 0;
+    for (const [key, value] of Object.entries(pack.messages)) {
+      if (typeof value !== 'string' || !value.trim()) {
+        fail(`${relPath}: ${JSON.stringify(key)} 的译文必须是非空字符串`);
+        continue;
+      }
+      count += 1;
+      if (/[{}]/.test(key) && JSON.stringify(placeholders(key)) !== JSON.stringify(placeholders(value))) {
+        fail(`${relPath}: ${JSON.stringify(key)} 的占位符与译文不一致`);
+      }
+    }
+    if (count === 0) fail(`${relPath}: messages 为空`);
+    if (validLocaleTag(pack.locale)) found.set(normalizeLocale(pack.locale), relPath);
+  }
+  for (const tag of declared) {
+    if (!found.has(tag)) fail(`${rel}: 声明了语言包 ${tag}，但 locales 目录中缺少对应的有效 .json 文件`);
+  }
+  return declared;
+}
 
 const PALETTE_COLOR_FIELDS = [
   'bg', 'topbar', 'sidebar', 'drawerBg', 'drawerBgDeep', 'modalBg', 'modalBgDeep', 'toastBg',
@@ -134,12 +209,14 @@ if (collection) {
       const hasWidgets = Array.isArray(manifest.widgets) && manifest.widgets.length > 0;
       const hasPages = Array.isArray(manifest.pages) && manifest.pages.length > 0;
       const hasThemes = Array.isArray(manifest.themes) && manifest.themes.length > 0;
+      const hasLocales = Array.isArray(manifest.locales) && manifest.locales.length > 0;
       if (hasWidgets && hasPages) {
         fail(`${rel}/plugin.json: 只能二选一声明 widgets 或 pages，不能同时声明`);
       }
-      if (!hasWidgets && !hasPages && !hasThemes) {
-        fail(`${rel}/plugin.json: 至少需要声明 widgets、pages 或 themes 之一`);
+      if (!hasWidgets && !hasPages && !hasThemes && !hasLocales) {
+        fail(`${rel}/plugin.json: 至少需要声明 widgets、pages、themes 或 locales 之一`);
       }
+      const declaredLocales = validateLocalePacks(manifest, rel);
       if (manifest.entry !== undefined) {
         const entryOk = Array.isArray(manifest.entry)
           && manifest.entry.every((item) => typeof item === 'string' && item.trim().length > 0);
@@ -158,7 +235,7 @@ if (collection) {
           }
         }
       }
-      ownPlugins.set(manifest.id, { rel, manifest });
+      ownPlugins.set(manifest.id, { rel, manifest, locales: declaredLocales });
     }
   }
 }
@@ -202,6 +279,14 @@ if (index) {
           }
           if (item.name && item.name !== own.manifest.name) {
             fail(`${label}: name ${item.name} 与 ${sub}/plugin.json 的 ${own.manifest.name} 不一致`);
+          }
+          if (item.locale !== undefined) {
+            if (!validLocaleTag(item.locale)) fail(`${label}: locale 不是有效语言标签：${item.locale}`);
+            else if (!(own.locales || []).includes(normalizeLocale(item.locale))) {
+              fail(`${label}: locale ${item.locale} 未在 ${sub}/plugin.json 的 locales 中声明`);
+            }
+          } else if ((own.locales || []).length > 0) {
+            fail(`${label}: 语言包条目必须声明 locale`);
           }
         }
       }

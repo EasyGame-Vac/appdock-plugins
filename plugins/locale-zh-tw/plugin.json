@@ -1,0 +1,9 @@
+{
+  "id": "locale.zh-TW",
+  "name": "繁體中文",
+  "version": "1.0.0",
+  "description": "AppDock 繁體中文介面語言包（純資料插件，不啟動外部程序）",
+  "author": "AppDock",
+  "apiVersion": 1,
+  "locales": ["zh-TW"]
+}

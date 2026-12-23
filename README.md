@@ -24,7 +24,7 @@ AppDock 官方插件目录与自营多插件仓库。
 }
 ```
 
-每个 `path` 下有自己的 `plugin.json`，可以是控制台小组件（`widgets`）、顶级页面（`pages`）或自定义配色主题（`themes`）。单个插件仍然只能在 `widgets` 与 `pages` 中二选一；`themes` 可以与它们共存，也可以单独构成纯主题包（不需要 `entry`）。兼容旧单插件仓库（根目录直接 `plugin.json`）。
+每个 `path` 下有自己的 `plugin.json`，可以是控制台小组件（`widgets`）、顶级页面（`pages`）、自定义配色主题（`themes`）或纯数据语言包（`locales`）。单个插件仍然只能在 `widgets` 与 `pages` 中二选一；`themes` 可以与它们共存，也可以单独构成纯主题包（不需要 `entry`），`locales` 也可以单独构成纯语言包。兼容旧单插件仓库（根目录直接 `plugin.json`）。
 
 ## 主题插件
 
@@ -34,6 +34,27 @@ AppDock 官方插件目录与自营多插件仓库。
 - `dark` / `light` 必须各自包含全部 24 个调色板字段：`bg`、`topbar`、`sidebar`、`drawerBg`、`drawerBgDeep`、`modalBg`、`modalBgDeep`、`toastBg`、`text`、`text2`、`muted`、`ink`、`accent`、`accent2`、`warn`、`warnSoft`、`ok`、`okSoft`、`danger`、`dangerSoft`、`overlayRgb`、`overlayGain`、`scrim`、`scrimGain`。
 - 颜色字段为 `#RRGGBB`；`overlayGain` / `scrimGain` 为 `0..=2` 的数字。
 - 单个插件最多声明 16 套主题；主题 `id` 在插件内唯一。
+
+## 语言包插件
+
+`plugin.json` 可以声明 `locales` 数组，为 AppDock 提供纯数据界面语言包；纯语言包不需要 `entry`、`widgets`、`pages` 或 `themes`，不会启动任何外部进程。完整示例见 `plugins/locale-zh-tw/plugin.json` 与 `plugins/locale-zh-tw/locales/zh-TW.json`。
+
+```json
+{
+  "id": "locale.zh-TW",
+  "name": "繁體中文",
+  "version": "1.0.0",
+  "description": "繁體中文介面語言包",
+  "author": "AppDock",
+  "apiVersion": 1,
+  "locales": ["zh-TW"]
+}
+```
+
+- `locales` 为 BCP 47 风格语言标签数组，最多 16 个；每个标签必须在 `locales/<locale>.json` 提供有效语言包文件。
+- 语言包格式：`{ "locale": "zh-TW", "name": "繁體中文", "messages": { "中文源文或语义 key": "译文" } }`；空字符串视为未填写，会回退到英文 / 中文源文。
+- `index.json` 里的语言包条目增加 `"locale": "zh-TW"` 字段，AppDock 插件市场的「语言包」页会列出并支持一键安装/更新。
+- 普通插件也可以在 `locales/` 下附带数据语言包，但插件自身返回的 UI 文案仍应由插件按请求里的 `locale` 本地化。
 
 ## 让 GitHub 探索发现你的插件
 
@@ -62,6 +83,7 @@ AppDock 官方插件目录与自营多插件仓库。
 ```
 
 - 同一个 `repo` 可以出现多个条目，通过 `subdir` 区分要安装的子插件。
+- 语言包条目需要额外提供 `locale`（如 `"locale": "zh-TW"`），与插件 `locales` 声明一致。
 - 官方条目建议固定 `ref` 为 tag / commit，避免安装内容漂移；如果希望 AppDock 设置页的「检查更新」直接读取默认分支最新清单，则使用分支名（如 `main`）。更新仍需预览确认，不会静默安装。
 - 图标使用 AppDock 内置图标白名单。
 - 修改 `index.json` 或插件清单后运行：
@@ -72,4 +94,4 @@ node scripts/validate.mjs
 
 ## 安全说明
 
-插件是本机外部进程，按当前用户权限运行，没有沙箱隔离。AppDock 安装前会展示 `plugin.json` 预览（入口命令、提供功能）并要求确认；GitHub topic 搜索到的第三方插件未经官方审核，请只安装你信任的来源。
+插件是本机外部进程，按当前用户权限运行，没有沙箱隔离。AppDock 安装前会展示 `plugin.json` 预览（入口命令、提供功能）并要求确认；纯数据语言包 / 主题不会启动外部进程。GitHub topic 搜索到的第三方插件未经官方审核，请只安装你信任的来源。

@@ -14,12 +14,17 @@
     {
       "path": "plugins/notes",
       "name": "笔记",
-      "description": "多行随手记：按实例独立保存，输入停止后自动保存"
+      "description": "多笔记随手记：每个实例一个独立笔记本，卡片直接显示笔记列表（每篇预览最多 3 行），支持切换编辑、新建、删除，输入停止后自动保存"
     },
     {
       "path": "plugins/theme-aurora",
       "name": "极光主题",
       "description": "冷调青绿与靛蓝自定义配色主题，含深色 / 浅色两套调色板"
+    },
+    {
+      "path": "plugins/locale-zh-tw",
+      "name": "繁體中文",
+      "description": "繁體中文介面語言包，純資料插件，未收錄條目自動回退簡體中文"
     }
   ]
 }

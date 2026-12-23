@@ -23,6 +23,7 @@
           "icon": { "type": "string" },
           "apiVersion": { "type": "integer", "minimum": 1 },
           "minAppVersion": { "type": "string" },
+          "locale": { "type": "string", "pattern": "^[A-Za-z]{2,3}([-_][A-Za-z0-9]{1,8})*$" },
           "tags": {
             "type": "array",
             "maxItems": 8,
