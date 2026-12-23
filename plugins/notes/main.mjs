@@ -62,6 +62,14 @@ function singlePath(instanceId) {
   return path.join(dataDir(), 'single', `${safeInstance(instanceId)}.txt`);
 }
 
+function singleTitlePath(instanceId) {
+  return path.join(dataDir(), 'single', `${safeInstance(instanceId)}.title.txt`);
+}
+
+function singleViewPath(instanceId) {
+  return path.join(dataDir(), 'single', `${safeInstance(instanceId)}.view.txt`);
+}
+
 function inputKey(noteId) {
   return `text-${noteId}`;
 }
@@ -246,18 +254,135 @@ function writeSingleText(instanceId, text) {
   writeTextFile(singlePath(instanceId), text, '保存笔记失败');
 }
 
-function renderSingle(instanceId) {
-  const text = readSingleText(instanceId);
+function singleDerivedTitle(text) {
+  const line = String(text ?? '')
+    .split(/\r?\n/)
+    .map((part) => part.trim())
+    .find((part) => part.length > 0);
+  if (!line) return '';
+  const cleaned = line
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/\*\*|__|~~|`/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .trim();
+  const chars = Array.from(cleaned.replace(/\s+/g, ' '));
+  return chars.length > 40 ? `${chars.slice(0, 40).join('')}…` : chars.join('');
+}
+
+function readSingleTitle(instanceId, body) {
+  const raw = readTextFile(singleTitlePath(instanceId), '读取笔记标题失败');
+  if (raw !== null) return raw;
+  return singleDerivedTitle(body);
+}
+
+function writeSingleTitle(instanceId, title) {
+  const clean = String(title ?? '').replace(/\r?\n/g, ' ');
+  if (Array.from(clean).length > 200) {
+    throw new Error('笔记标题过长（最多 200 字符）');
+  }
+  writeTextFile(singleTitlePath(instanceId), clean, '保存笔记标题失败');
+}
+
+function setSingleView(instanceId, mode) {
+  writeTextFile(singleViewPath(instanceId), mode, '保存界面状态失败');
+}
+
+function readSingleView(instanceId, hasContent) {
+  const raw = readTextFile(singleViewPath(instanceId), '读取界面状态失败');
+  if (raw) {
+    const value = raw.trim();
+    if (value === 'edit' || value === 'preview') return value;
+  }
+  const mode = hasContent ? 'preview' : 'edit';
+  setSingleView(instanceId, mode);
+  return mode;
+}
+
+function renderSinglePreview(title, body) {
+  const displayTitle = title.trim();
+  const hasBody = body.trim().length > 0;
+  const children = [
+    {
+      type: 'row',
+      gap: 6,
+      align: 'center',
+      children: [
+        {
+          type: 'text',
+          text: displayTitle || '未命名笔记',
+          size: 'title',
+          tone: displayTitle ? 'default' : 'muted',
+          grow: true,
+          truncate: true,
+        },
+        {
+          type: 'button',
+          key: 'edit-single',
+          label: '编辑',
+          tone: 'muted',
+          action: 'editSingle',
+          args: {},
+        },
+      ],
+    },
+    hasBody
+      ? { type: 'text', text: body, markdown: true, wrap: true }
+      : {
+          type: 'text',
+          text: '空白笔记，点击编辑…',
+          size: 'small',
+          tone: 'muted',
+          wrap: true,
+        },
+  ];
+  return {
+    type: 'col',
+    gap: 6,
+    grow: true,
+    action: 'editSingle',
+    args: {},
+    children,
+  };
+}
+
+function renderSingleEditor(title, body) {
   return {
     type: 'col',
     gap: 6,
     grow: true,
     children: [
       {
+        type: 'row',
+        gap: 6,
+        align: 'center',
+        children: [
+          {
+            type: 'input',
+            key: 'title',
+            value: title,
+            placeholder: '标题',
+            label: '标题',
+            multiline: false,
+            changeAction: 'saveSingle',
+            changeArgs: {},
+            changeDelayMs: 600,
+            grow: true,
+          },
+          {
+            type: 'button',
+            key: 'preview-single',
+            label: '预览',
+            tone: 'muted',
+            action: 'previewSingle',
+            args: {},
+          },
+        ],
+      },
+      {
         type: 'input',
         key: 'text',
-        value: text,
-        placeholder: '写一条信息… 输入停止后自动保存',
+        value: body,
+        placeholder: '写点什么… 支持 Markdown 格式',
         label: '笔记内容',
         multiline: true,
         changeAction: 'saveSingle',
@@ -267,6 +392,22 @@ function renderSingle(instanceId) {
       },
     ],
   };
+}
+
+function renderSingle(instanceId) {
+  const body = readSingleText(instanceId);
+  const title = readSingleTitle(instanceId, body);
+  const mode = readSingleView(instanceId, Boolean(title.trim() || body.trim()));
+  if (mode === 'preview') return renderSinglePreview(title, body);
+  return renderSingleEditor(title, body);
+}
+
+function saveSingleFromState(instanceId, state) {
+  const hasTitle = Object.prototype.hasOwnProperty.call(state, 'title') && typeof state.title === 'string';
+  const hasText = Object.prototype.hasOwnProperty.call(state, 'text') && typeof state.text === 'string';
+  if (!hasTitle && !hasText) throw new Error('缺少笔记内容');
+  if (hasText) writeSingleText(instanceId, state.text);
+  if (hasTitle) writeSingleTitle(instanceId, state.title);
 }
 
 /// 确保实例笔记本存在且顺序文件已持久化；旧单笔记只在笔记本为空时导入一次。
@@ -557,15 +698,20 @@ function handleAction(request) {
     : {};
   try {
     if (widgetId === 'single') {
-      if (action !== 'saveSingle') {
-        return { ok: false, error: `未知 action：${action || '(空)'}` };
+      if (action === 'editSingle') {
+        setSingleView(instanceId, 'edit');
+        return { ok: true, ui: renderSingle(instanceId) };
       }
-      const text = Object.prototype.hasOwnProperty.call(state, 'text') && typeof state.text === 'string'
-        ? state.text
-        : null;
-      if (text === null) throw new Error('缺少笔记内容');
-      writeSingleText(instanceId, text);
-      return { ok: true, ui: renderSingle(instanceId) };
+      if (action === 'previewSingle') {
+        saveSingleFromState(instanceId, state);
+        setSingleView(instanceId, 'preview');
+        return { ok: true, ui: renderSingle(instanceId) };
+      }
+      if (action === 'saveSingle') {
+        saveSingleFromState(instanceId, state);
+        return { ok: true, ui: renderSingle(instanceId) };
+      }
+      return { ok: false, error: `未知 action：${action || '(空)'}` };
     }
     ensureNotebook(instanceId);
     switch (action) {
