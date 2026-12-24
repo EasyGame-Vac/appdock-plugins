@@ -14,7 +14,11 @@
       "icon": "sparkle",
       "apiVersion": 1,
       "minAppVersion": "0.1.0",
-      "tags": ["演示", "插件开发", "任务"]
+      "tags": [
+        "演示",
+        "插件开发",
+        "任务"
+      ]
     },
     {
       "id": "git.projects",
@@ -28,7 +32,11 @@
       "icon": "code",
       "apiVersion": 1,
       "minAppVersion": "0.1.0",
-      "tags": ["Git", "开发", "工具"]
+      "tags": [
+        "Git",
+        "开发",
+        "工具"
+      ]
     },
     {
       "id": "notes.notes",
@@ -42,7 +50,10 @@
       "icon": "note",
       "apiVersion": 1,
       "minAppVersion": "0.2.0",
-      "tags": ["笔记", "工具"]
+      "tags": [
+        "笔记",
+        "工具"
+      ]
     },
     {
       "id": "theme.aurora",
@@ -56,7 +67,10 @@
       "icon": "design",
       "apiVersion": 1,
       "minAppVersion": "0.2.0",
-      "tags": ["主题", "配色"]
+      "tags": [
+        "主题",
+        "配色"
+      ]
     },
     {
       "id": "locale.zh-TW",
@@ -71,7 +85,28 @@
       "apiVersion": 1,
       "minAppVersion": "0.2.0",
       "locale": "zh-TW",
-      "tags": ["語言包", "繁體中文"]
+      "tags": [
+        "語言包",
+        "繁體中文"
+      ]
+    },
+    {
+      "id": "dev.projects",
+      "name": "本地项目",
+      "version": "1.0.0",
+      "description": "本地项目启动管理：通过 devctl 展示项目状态，支持启动、停止、重启、打开地址与查看日志",
+      "author": "AppDock",
+      "repo": "EasyGame-Vac/appdock-plugins",
+      "ref": "main",
+      "subdir": "plugins/dev-projects",
+      "icon": "terminal",
+      "apiVersion": 1,
+      "minAppVersion": "0.2.0",
+      "tags": [
+        "本地项目",
+        "开发",
+        "devctl"
+      ]
     }
   ]
 }

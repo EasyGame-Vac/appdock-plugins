@@ -1,0 +1,22 @@
+{
+  "id": "dev.projects",
+  "name": "本地项目",
+  "version": "1.0.0",
+  "description": "本地项目启动管理：通过 devctl 展示项目状态，支持启动、停止、重启、打开地址与查看日志",
+  "author": "AppDock",
+  "apiVersion": 1,
+  "entry": ["node", "main.mjs"],
+  "widgets": [
+    {
+      "id": "projects",
+      "title": "本地项目",
+      "description": "devctl 本地项目启停、重启、日志与端口总览",
+      "icon": "terminal",
+      "minW": 3,
+      "minH": 2,
+      "defaultW": 4,
+      "defaultH": 2,
+      "refreshSecs": 6
+    }
+  ]
+}

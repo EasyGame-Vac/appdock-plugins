@@ -25,6 +25,11 @@
       "path": "plugins/locale-zh-tw",
       "name": "繁體中文",
       "description": "繁體中文介面語言包，純資料插件，未收錄條目自動回退簡體中文"
+    },
+    {
+      "path": "plugins/dev-projects",
+      "name": "本地项目",
+      "description": "devctl 本地项目启动管理：状态总览、启动/停止/重启、打开地址与查看日志"
     }
   ]
 }

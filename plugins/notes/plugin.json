@@ -30,5 +30,57 @@
       "refreshSecs": 0,
       "hideHeader": true
     }
+  ],
+  "mcpTools": [
+    {
+      "name": "list_notes",
+      "title": "列出笔记",
+      "description": "列出指定笔记组件里的笔记；返回 note_id、标题、预览前 240 字与字数。item_id 和 widget_id 来自 appdock_get_console_layout 的桌面项（widget_id 缺省 notes，单条笔记传 single）。",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "item_id": { "type": "integer", "minimum": 1, "description": "笔记组件的桌面项 item_id" },
+          "widget_id": { "type": "string", "enum": ["notes", "single"], "description": "组件 ID：notes=多笔记笔记本；single=单条笔记。默认 notes" }
+        },
+        "required": ["item_id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "create_note",
+      "title": "新建笔记",
+      "description": "在指定多笔记笔记本组件（widget_id=notes）中新建一篇笔记，可同时写入初始正文，创建后返回 note_id。写入前会校验字符数上限（131072 字符）。",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "item_id": { "type": "integer", "minimum": 1, "description": "笔记组件的桌面项 item_id" },
+          "widget_id": { "type": "string", "enum": ["notes"], "description": "组件 ID，仅支持多笔记笔记本 notes" },
+          "text": { "type": "string", "description": "可选：新笔记的初始正文（支持 Markdown）" }
+        },
+        "required": ["item_id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "write_note",
+      "title": "写入笔记内容",
+      "description": "写入指定笔记组件的正文：多笔记笔记本需提供 note_id（可先 list_notes 获取）；单条笔记传 widget_id=single 可不传 note_id，并可同时设置 title。mode=replace 整篇替换（默认），mode=append 追加到原文末尾。",
+      "readOnly": false,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "item_id": { "type": "integer", "minimum": 1, "description": "笔记组件的桌面项 item_id" },
+          "widget_id": { "type": "string", "enum": ["notes", "single"], "description": "组件 ID：notes=多笔记笔记本；single=单条笔记。默认 notes" },
+          "note_id": { "type": "string", "description": "多笔记笔记本必填：来自 list_notes 或 create_note 的 note_id" },
+          "text": { "type": "string", "description": "要写入的正文（支持 Markdown）" },
+          "mode": { "type": "string", "enum": ["replace", "append"], "description": "写入模式，默认 replace" },
+          "title": { "type": "string", "description": "可选：单条笔记组件标题（仅 widget_id=single 生效）" }
+        },
+        "required": ["item_id", "text"],
+        "additionalProperties": false
+      }
+    }
   ]
 }

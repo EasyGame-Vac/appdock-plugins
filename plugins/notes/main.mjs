@@ -271,7 +271,7 @@ function singleDerivedTitle(text) {
 
 function readSingleTitle(instanceId, body) {
   const raw = readTextFile(singleTitlePath(instanceId), '读取笔记标题失败');
-  if (raw !== null) return raw;
+  if (raw !== null && raw.trim()) return raw;
   return singleDerivedTitle(body);
 }
 
@@ -304,7 +304,7 @@ function renderSinglePreview(title, body) {
   const children = [
     {
       type: 'row',
-      gap: 6,
+      gap: 8,
       align: 'center',
       children: [
         {
@@ -319,7 +319,7 @@ function renderSinglePreview(title, body) {
           type: 'button',
           key: 'edit-single',
           label: '编辑',
-          tone: 'muted',
+          tone: 'default',
           action: 'editSingle',
           args: {},
         },
@@ -337,7 +337,7 @@ function renderSinglePreview(title, body) {
   ];
   return {
     type: 'col',
-    gap: 6,
+    gap: 8,
     grow: true,
     action: 'editSingle',
     args: {},
@@ -348,12 +348,12 @@ function renderSinglePreview(title, body) {
 function renderSingleEditor(title, body) {
   return {
     type: 'col',
-    gap: 6,
+    gap: 8,
     grow: true,
     children: [
       {
         type: 'row',
-        gap: 6,
+        gap: 8,
         align: 'center',
         children: [
           {
@@ -372,7 +372,8 @@ function renderSingleEditor(title, body) {
             type: 'button',
             key: 'preview-single',
             label: '预览',
-            tone: 'muted',
+            tone: 'accent',
+            primary: true,
             action: 'previewSingle',
             args: {},
           },
@@ -389,6 +390,7 @@ function renderSingleEditor(title, body) {
         changeArgs: {},
         changeDelayMs: 600,
         grow: true,
+        markdown: true,
       },
     ],
   };
@@ -531,6 +533,7 @@ function renderNoteRow(instanceId, note) {
         changeArgs: { noteId: note.id },
         changeDelayMs: 600,
         grow: true,
+        markdown: true,
       },
       {
         type: 'col',
@@ -670,6 +673,139 @@ function renderUi(instanceId) {
   return root;
 }
 
+/* ---------------- MCP 工具（method: "mcp"）：供小坞 / OpenCode 读写笔记 ---------------- */
+
+function mcpTarget(args) {
+  const itemId = Number(args && args.item_id);
+  if (!Number.isInteger(itemId) || itemId <= 0) {
+    throw new Error('item_id 必须是正整数（来自 appdock_get_console_layout 的桌面项 ID）');
+  }
+  const rawWidget = args && args.widget_id !== undefined && args.widget_id !== null
+    ? String(args.widget_id).trim()
+    : 'notes';
+  if (rawWidget !== 'notes' && rawWidget !== 'single') {
+    throw new Error(`widget_id 只能是 notes 或 single：${rawWidget}`);
+  }
+  const instanceId = `w-${itemId}`;
+  return { itemId, instanceId, widgetId: rawWidget };
+}
+
+function mcpListNotes(args) {
+  const { itemId, instanceId, widgetId } = mcpTarget(args);
+  if (widgetId === 'single') {
+    const body = readSingleText(instanceId);
+    return {
+      item_id: itemId,
+      widget_id: 'single',
+      title: readSingleTitle(instanceId, body),
+      preview: clip(body, 240),
+      char_count: Array.from(body).length,
+    };
+  }
+  ensureNotebook(instanceId);
+  const notes = orderedNoteFiles(instanceId).map((note) => {
+    const text = readNoteText(instanceId, note.id);
+    return {
+      note_id: note.id,
+      title: noteTitle(text),
+      preview: clip(text, 240),
+      char_count: Array.from(text).length,
+    };
+  });
+  return {
+    item_id: itemId,
+    widget_id: 'notes',
+    note_count: notes.length,
+    notes,
+  };
+}
+
+function mcpCreateNote(args) {
+  const { itemId, instanceId, widgetId } = mcpTarget(args);
+  if (widgetId !== 'notes') {
+    throw new Error('单条笔记组件不支持 create_note；请使用 write_note 写入内容');
+  }
+  const text = args && args.text !== undefined ? args.text : '';
+  if (typeof text !== 'string') throw new Error('text 必须是字符串');
+  if (Array.from(text).length > NOTE_MAX_CHARS) {
+    throw new Error(`笔记过长（最多 ${NOTE_MAX_CHARS} 字符）`);
+  }
+  ensureNotebook(instanceId);
+  const order = orderedNoteFiles(instanceId).map((note) => note.id);
+  const noteId = createNoteFile(instanceId, text);
+  writeOrder(instanceId, [noteId, ...order]);
+  setView(instanceId, 'list');
+  return {
+    item_id: itemId,
+    widget_id: 'notes',
+    note_id: noteId,
+    title: noteTitle(text),
+    char_count: Array.from(text).length,
+  };
+}
+
+function mcpWriteNote(args) {
+  const { itemId, instanceId, widgetId } = mcpTarget(args);
+  if (!args || typeof args.text !== 'string') {
+    throw new Error('缺少字符串参数 text');
+  }
+  const mode = args.mode === undefined || args.mode === null ? 'replace' : String(args.mode);
+  if (mode !== 'replace' && mode !== 'append') {
+    throw new Error(`mode 只能是 replace 或 append：${mode}`);
+  }
+  if (widgetId === 'single') {
+    const next = mode === 'append' ? readSingleText(instanceId) + args.text : args.text;
+    writeSingleText(instanceId, next);
+    if (typeof args.title === 'string') writeSingleTitle(instanceId, args.title);
+    return {
+      item_id: itemId,
+      widget_id: 'single',
+      title: readSingleTitle(instanceId, next),
+      char_count: Array.from(next).length,
+    };
+  }
+  const noteId = assertNoteId(args.note_id);
+  if (!fs.existsSync(notePath(instanceId, noteId))) {
+    throw new Error(`笔记不存在：${noteId}`);
+  }
+  const next = mode === 'append' ? readNoteText(instanceId, noteId) + args.text : args.text;
+  writeNote(instanceId, noteId, next);
+  setView(instanceId, 'list');
+  return {
+    item_id: itemId,
+    widget_id: 'notes',
+    note_id: noteId,
+    title: noteTitle(next),
+    char_count: Array.from(next).length,
+  };
+}
+
+function handleMcp(request) {
+  const tool = String(request.tool || '');
+  const args = request.args && typeof request.args === 'object' && !Array.isArray(request.args)
+    ? request.args
+    : {};
+  try {
+    let result;
+    switch (tool) {
+      case 'list_notes':
+        result = mcpListNotes(args);
+        break;
+      case 'create_note':
+        result = mcpCreateNote(args);
+        break;
+      case 'write_note':
+        result = mcpWriteNote(args);
+        break;
+      default:
+        return { ok: false, error: `未知 MCP 工具：${tool || '(空)'}`, code: 'unknown_tool' };
+    }
+    return { ok: true, result };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err), code: 'notes_mcp_error' };
+  }
+}
+
 function handleRender(request) {
   const instanceId = request.instanceId || 'default';
   const widgetId = String(request.widgetId || 'notes');
@@ -807,6 +943,8 @@ if (request && request.method === 'render') {
   response = handleRender(request);
 } else if (request && request.method === 'action') {
   response = handleAction(request);
+} else if (request && request.method === 'mcp') {
+  response = handleMcp(request);
 } else {
   response = { ok: false, error: `不支持的方法：${request && request.method}` };
 }
