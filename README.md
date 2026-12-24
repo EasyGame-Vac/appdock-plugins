@@ -4,7 +4,7 @@ AppDock 官方插件目录与自营多插件仓库。
 
 ## 仓库结构
 
-- `index.json`：AppDock「发现插件」读取的官方目录（由 CI 校验）。
+- `index.json`：AppDock 插件管理与语言包页读取的官方目录（由 CI 校验）。
 - `appdock-plugins.json`：多插件仓库集合清单，AppDock 指向本仓库时会逐个列出这里的子插件供选择安装。
 - `plugins/<name>/plugin.json`：每个子插件自己的清单与实现。
 - `schema/index.schema.json`：索引 JSON Schema。
@@ -34,6 +34,27 @@ AppDock 官方插件目录与自营多插件仓库。
 - `dark` / `light` 必须各自包含全部 24 个调色板字段：`bg`、`topbar`、`sidebar`、`drawerBg`、`drawerBgDeep`、`modalBg`、`modalBgDeep`、`toastBg`、`text`、`text2`、`muted`、`ink`、`accent`、`accent2`、`warn`、`warnSoft`、`ok`、`okSoft`、`danger`、`dangerSoft`、`overlayRgb`、`overlayGain`、`scrim`、`scrimGain`。
 - 颜色字段为 `#RRGGBB`；`overlayGain` / `scrimGain` 为 `0..=2` 的数字。
 - 单个插件最多声明 16 套主题；主题 `id` 在插件内唯一。
+
+## MCP 工具（`mcpTools`）
+
+需要向 AppDock 内置 MCP Server 暴露 AI 工具的插件，可在 `plugin.json` 添加 `mcpTools`（最多 16 个，声明后必须有 `entry`）：
+
+```json
+"mcpTools": [
+  {
+    "name": "list_notes",
+    "title": "列出笔记",
+    "description": "列出指定笔记组件里的笔记",
+    "readOnly": true,
+    "inputSchema": { "type": "object", "properties": {} }
+  }
+]
+```
+
+- `name`：1–48 位小写字母、数字或 `_`，插件内唯一；宿主暴露为 `appdock_plugin_<plugin>_<tool>`。
+- `title` ≤80 字符、`description` ≤500 字符；`readOnly` 与 `destructive` 不能同时为 `true`。
+- 调用时宿主以 `method: "mcp"` 启动插件，请求包含 `tool`、`args` 与只读宿主上下文；插件返回 `{"ok": true, "result": ...}`（失败使用结构化错误字段）。
+- 完整协议见 [AppDock 插件文档](https://github.com/EasyGame-Vac/appdock/blob/main/docs/plugins/README.md)；示例见 `plugins/notes/plugin.json`。
 
 ## 语言包插件
 
