@@ -337,7 +337,7 @@ function renderSinglePreview(title, body) {
   ];
   return {
     type: 'col',
-    gap: 8,
+    gap: 10,
     grow: true,
     action: 'editSingle',
     args: {},
@@ -348,7 +348,7 @@ function renderSinglePreview(title, body) {
 function renderSingleEditor(title, body) {
   return {
     type: 'col',
-    gap: 8,
+    gap: 10,
     grow: true,
     children: [
       {
@@ -373,7 +373,6 @@ function renderSingleEditor(title, body) {
             key: 'preview-single',
             label: '预览',
             tone: 'accent',
-            primary: true,
             action: 'previewSingle',
             args: {},
           },
