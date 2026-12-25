@@ -30,6 +30,56 @@
       "path": "plugins/dev-projects",
       "name": "本地项目",
       "description": "devctl 本地项目启动管理：状态总览、启动/停止/重启、打开地址与查看日志"
+    },
+    {
+      "path": "plugins/crypto.ticker",
+      "name": "加密行情",
+      "description": "只读加密货币行情小组件：自选币种、现价、24h 涨跌幅、高低点、字符趋势条与单币详情视图，含 MCP get_quotes 工具"
+    },
+    {
+      "path": "plugins/stock.ticker",
+      "name": "股票行情",
+      "description": "多市场（A 股 / 港股 / 美股）自选只读行情小组件，含交易时段标注、延迟提示、缓存回退与 MCP get_quotes 工具"
+    },
+    {
+      "path": "plugins/weather.forecast",
+      "name": "天气",
+      "description": "今日天气与未来 3 天预报：城市可搜索，数据来自 Open-Meteo 公开接口（无 API Key）"
+    },
+    {
+      "path": "plugins/system.monitor",
+      "name": "系统监控",
+      "description": "纯本地系统资源监控小组件：CPU、内存、磁盘、网络速率、电池状态与历史趋势，异常项自动高亮"
+    },
+    {
+      "path": "plugins/finance.tools",
+      "name": "金融小工具",
+      "description": "零网络依赖的金融与行情辅助工具集：定投计算、复利/年化反算、离线汇率换算、比特币减半倒计时与行情日历"
+    },
+    {
+      "path": "plugins/portfolio.tracker",
+      "name": "持仓与资产组合",
+      "description": "多市场持仓记账与资产分布页面：支持手动录入、CSV 导入、多币种折算、浮盈/当日盈亏估算与只读钱包余额查询（非投资建议）"
+    },
+    {
+      "path": "plugins/price.alerts",
+      "name": "价格提醒",
+      "description": "设置加密资产价格上限、下限与涨跌幅阈值，触发时写入活动中心并自动静默去重，支持 task 批量检查"
+    },
+    {
+      "path": "plugins/theme.forest-mint",
+      "name": "深林薄荷",
+      "description": "护眼墨绿与清新薄荷绿配色主题（纯数据主题包，不启动外部进程）"
+    },
+    {
+      "path": "plugins/theme.slate-amber",
+      "name": "石板琥珀",
+      "description": "沉稳石墨灰与暖调琥珀金配色主题（纯数据主题包，不启动外部进程）"
+    },
+    {
+      "path": "plugins/locale.ja-JP",
+      "name": "日本語",
+      "description": "AppDock 日本語インターフェース言語パック（純データプラグイン、外部プロセス不要）"
     }
   ]
 }

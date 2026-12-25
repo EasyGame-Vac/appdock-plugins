@@ -1,0 +1,20 @@
+{
+  "id": "finance.tools",
+  "name": "金融小工具",
+  "version": "0.1.0",
+  "description": "零网络依赖的金融与行情辅助工具集：定投计算、复利/年化反算、离线汇率换算、比特币减半倒计时与行情日历",
+  "author": "AppDock",
+  "apiVersion": 1,
+  "minAppVersion": "0.3.1",
+  "entry": ["node", "main.mjs"],
+  "pages": [
+    {
+      "id": "tools",
+      "title": "金融工具",
+      "description": "定投/复利/年化计算器、离线汇率换算、比特币减半倒计时与行情日历（零网络依赖）",
+      "icon": "clock",
+      "refreshSecs": 0,
+      "fill": true
+    }
+  ]
+}

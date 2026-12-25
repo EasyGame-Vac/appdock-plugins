@@ -1,0 +1,46 @@
+{
+  "id": "stock.ticker",
+  "name": "股票行情",
+  "version": "0.1.0",
+  "description": "多市场（A 股 / 港股 / 美股）自选只读行情小组件，含交易时段标注、延迟提示、缓存回退与 MCP get_quotes 工具",
+  "author": "AppDock",
+  "apiVersion": 1,
+  "minAppVersion": "0.3.1",
+  "entry": ["node", "main.mjs"],
+  "widgets": [
+    {
+      "id": "ticker",
+      "title": "股票行情",
+      "description": "A 股 / 港股 / 美股自选现价与涨跌幅（只读公共接口，存在延迟，非投资建议）",
+      "icon": "activity",
+      "minW": 2,
+      "minH": 2,
+      "defaultW": 3,
+      "defaultH": 3,
+      "refreshSecs": 60
+    }
+  ],
+  "mcpTools": [
+    {
+      "name": "get_quotes",
+      "title": "查询股票行情",
+      "description": "查询 A 股（600519.SH / 000001.SZ）、港股（0700.HK）、美股（AAPL / MSFT）只读行情，含市场与交易时段",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "symbols": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "股票代码列表，如 [\"AAPL\", \"0700.HK\", \"600519.SH\"]"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "是否强制刷新"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ]
+}

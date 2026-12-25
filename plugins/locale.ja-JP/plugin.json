@@ -1,0 +1,10 @@
+{
+  "id": "locale.ja-JP",
+  "name": "日本語",
+  "version": "1.0.0",
+  "description": "AppDock 日本語インターフェース言語パック（純データプラグイン、外部プロセス不要）",
+  "author": "AppDock",
+  "apiVersion": 1,
+  "minAppVersion": "0.3.1",
+  "locales": ["ja-JP"]
+}

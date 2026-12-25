@@ -1,0 +1,20 @@
+{
+  "id": "price.alerts",
+  "name": "价格提醒",
+  "version": "0.1.0",
+  "description": "设置加密资产价格上限、下限与涨跌幅阈值，触发时写入活动中心并自动静默去重，支持 task 批量检查",
+  "author": "AppDock",
+  "apiVersion": 1,
+  "minAppVersion": "0.3.1",
+  "entry": ["node", "main.mjs"],
+  "pages": [
+    {
+      "id": "alerts",
+      "title": "价格提醒",
+      "description": "监控上限/下限/涨跌幅阈值，触发后通过消息中心告警并自动去重静默",
+      "icon": "bell",
+      "refreshSecs": 0,
+      "fill": true
+    }
+  ]
+}

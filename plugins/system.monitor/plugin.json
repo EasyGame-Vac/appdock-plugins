@@ -1,0 +1,23 @@
+{
+  "id": "system.monitor",
+  "name": "系统监控",
+  "version": "0.1.0",
+  "description": "纯本地系统资源监控小组件：CPU、内存、磁盘、网络速率、电池状态与历史趋势，异常项自动高亮",
+  "author": "AppDock",
+  "apiVersion": 1,
+  "minAppVersion": "0.3.1",
+  "entry": ["node", "main.mjs"],
+  "widgets": [
+    {
+      "id": "monitor",
+      "title": "系统监控",
+      "description": "实时查看 CPU / 内存 / 磁盘 / 网络 / 电池占用，纯本地无外部依赖",
+      "icon": "activity",
+      "minW": 2,
+      "minH": 2,
+      "defaultW": 3,
+      "defaultH": 3,
+      "refreshSecs": 3
+    }
+  ]
+}

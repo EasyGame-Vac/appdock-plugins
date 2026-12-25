@@ -1,0 +1,20 @@
+{
+  "id": "portfolio.tracker",
+  "name": "持仓与资产组合",
+  "version": "0.1.0",
+  "description": "多市场持仓记账与资产分布页面：支持手动录入、CSV 导入、多币种折算、浮盈/当日盈亏估算与只读钱包余额查询（非投资建议）",
+  "author": "AppDock",
+  "apiVersion": 1,
+  "minAppVersion": "0.3.1",
+  "entry": ["node", "main.mjs"],
+  "pages": [
+    {
+      "id": "portfolio",
+      "title": "资产组合",
+      "description": "手动录入或 CSV 导入持仓，自动计算浮盈、占比与多币种折算（不做券商自动同步）",
+      "icon": "grid",
+      "refreshSecs": 0,
+      "fill": true
+    }
+  ]
+}

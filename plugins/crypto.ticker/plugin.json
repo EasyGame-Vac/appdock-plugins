@@ -1,0 +1,46 @@
+{
+  "id": "crypto.ticker",
+  "name": "加密行情",
+  "version": "0.2.0",
+  "description": "只读加密货币行情小组件：自选币种、现价、24h 涨跌幅、高低点、字符趋势条与单币详情视图，含 MCP get_quotes 工具",
+  "author": "AppDock",
+  "apiVersion": 1,
+  "minAppVersion": "0.3.1",
+  "entry": ["node", "main.mjs"],
+  "widgets": [
+    {
+      "id": "ticker",
+      "title": "加密行情",
+      "description": "自选币种现价与 24h 涨跌幅，数据来自公共行情接口（无 Key，只读）",
+      "icon": "activity",
+      "minW": 2,
+      "minH": 2,
+      "defaultW": 3,
+      "defaultH": 3,
+      "refreshSecs": 30
+    }
+  ],
+  "mcpTools": [
+    {
+      "name": "get_quotes",
+      "title": "查询加密行情",
+      "description": "查询指定币种代码的最新美元行情（现价、24h 涨跌幅、高低点、成交额、市值），公共只读接口，带本地缓存",
+      "readOnly": true,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "symbols": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "币种代码列表，如 [\"BTC\", \"ETH\", \"SOL\"]；留空时读取默认自选"
+          },
+          "force": {
+            "type": "boolean",
+            "description": "是否强制跳过缓存重新拉取"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ]
+}
